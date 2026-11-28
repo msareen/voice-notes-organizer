@@ -130,6 +130,10 @@ export function select(rel: string): void {
   }
   actions.appendChild(button("Edit transcript", "", function () { startEdit(note!); },
     "Edit the transcript text (timings are kept)"));
+  if (speakersOf(note).length) {
+    actions.appendChild(button("Rename speakers", "", function () { openRenameSpeakers(note!); },
+      "Give each speaker a name - changes every line they said at once"));
+  }
   actions.appendChild(button("Delete", "danger", function () { confirmDelete(note!); },
     "Delete this recording and its transcript"));
   head.appendChild(actions);
@@ -577,6 +581,13 @@ function renderTranscriptTab(host: TranscriptHost, note: Note, audio: DeckMedia)
         var spk = document.createElement("span");
         spk.className = "spk" + (speakerOrder.indexOf(cue.speaker) % 2 ? " alt" : "");
         spk.textContent = cue.speaker;
+        spk.title = "Rename speakers";
+        // The label is the obvious thing to click to rename someone. It must
+        // not also seek, which a click anywhere else on the line does.
+        spk.addEventListener("click", function (e) {
+          e.stopPropagation();
+          openRenameSpeakers(note);
+        });
         body.appendChild(spk);
         el.classList.add("turn");
       }
@@ -729,6 +740,80 @@ function stopEdit(note: Note): void {
   var host = document.getElementById("transcript") as TranscriptHost | null;
   if (host) host._editing = false;
   select(note.rel);
+}
+
+/* ---- Speaker names ---- */
+
+/** Each distinct speaker in the transcript, in order of first appearance, with how many lines they have. */
+function speakersOf(note: Note): { name: string; lines: number }[] {
+  var order: { name: string; lines: number }[] = [];
+  (note.cues || []).forEach(function (c) {
+    if (!c.speaker) return;
+    var found = order.filter(function (s) { return s.name === c.speaker; })[0];
+    if (found) found.lines++;
+    else order.push({ name: c.speaker, lines: 1 });
+  });
+  return order;
+}
+
+/**
+ * One box per speaker, saved in a single write: renaming "Speaker 1" to
+ * "Priya" changes every line Priya said. Giving two speakers the same name
+ * merges them, which is the fix when one voice was detected as two.
+ */
+function openRenameSpeakers(note: Note): void {
+  var speakers = speakersOf(note);
+  if (!speakers.length) return;
+  var inputs: { from: string; input: HTMLInputElement }[] = [];
+  modal({
+    title: "Rename speakers",
+    message: "Names apply to every line in this transcript. Give two speakers the same name to merge them.",
+    confirmLabel: "Save",
+    busyLabel: "Saving...",
+    build: function (body) {
+      speakers.forEach(function (s, i) {
+        var field = document.createElement("div");
+        field.className = "field";
+        var label = document.createElement("label");
+        label.textContent = s.name + " · " + s.lines + " line" + (s.lines === 1 ? "" : "s");
+        var input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = 60;
+        input.value = s.name;
+        input.placeholder = s.name;
+        input.addEventListener("keydown", function (e) {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            var next = inputs[i + 1];
+            if (next) next.input.focus();
+            else (body.parentElement!.querySelector(".modal-actions .primary") as HTMLButtonElement | null)?.click();
+          }
+        });
+        field.appendChild(label);
+        field.appendChild(input);
+        body.appendChild(field);
+        inputs.push({ from: s.name, input: input });
+      });
+      setTimeout(function () { if (inputs[0]) { inputs[0].input.focus(); inputs[0].input.select(); } }, 0);
+    },
+    onConfirm: function () {
+      var names: Record<string, string> = {};
+      inputs.forEach(function (x) {
+        var to = x.input.value.trim();
+        if (to && to !== x.from) names[x.from] = to;
+      });
+      if (!Object.keys(names).length) return;
+      return api<{ note: Note; renamed: number }>("/api/transcript/speakers", {
+        method: "PUT",
+        body: { rel: note.rel, names: names },
+      }).then(function (res) {
+        mergeNote(res.note);
+        toast(res.renamed === 1 ? "Speaker renamed" : "Speakers renamed", "ok");
+        renderList();
+        select(note.rel);
+      });
+    },
+  });
 }
 
 /* ---- Destructive actions ---- */

@@ -333,6 +333,7 @@ and takes about four minutes per hour of audio.
   letting the count be guessed.
 - **A failure never costs you the transcript.** If labelling breaks, the
   transcript is written without labels and the log says why.
+- **Name the speakers** with **Rename speakers** in the app, or by clicking any speaker label. Renaming `Speaker 1` to `Manasvi` changes every line in the file at once. Giving two speakers the same name merges them.
 - `--no-diarize` skips it for one run. `diarize.enabled: false` turns it off.
 
 ## Transcribe vs. translate

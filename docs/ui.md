@@ -92,6 +92,7 @@ exists.
 | **Transcribe** / **Re-transcribe** | Opens the transcribe dialog for just this take |
 | **Summarize** / **Re-summarize** | Summarizes the transcript with llama.cpp — optional, hidden if the Summary tab is disabled in Settings; see [Summarization](summarization.md) |
 | **Edit transcript** | Opens the in-page editor (below) |
+| **Rename speakers** | Shown when the transcript has speaker labels. One box per speaker; renaming "Speaker 1" to a real name changes every line they said, in one save. Clicking any speaker label opens it too. Giving two speakers the same name merges them, which fixes one voice detected as two |
 | **Delete** | Deletes the audio *and* its transcript sidecars, after a confirmation |
 
 ---

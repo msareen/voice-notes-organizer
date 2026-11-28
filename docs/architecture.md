@@ -184,6 +184,7 @@ outright. See the [UI's security model](ui.md#security-model).
 | `/api/sources/explore` | POST | Open the folder a source's files currently land in (or will, on next sync) — `mapTo` when set, else `target/<sanitized source basename>/`. Used by the source-removal confirmation dialog |
 | `/api/reveal` | POST | Reveal a file, or open a folder |
 | `/api/transcript` | PUT | Save an edited transcript (cues or plain text) |
+| `/api/transcript/speakers` | PUT | Rename speakers across a whole `.vtt` in one write (`{ rel, names: { "Speaker 1": "Manasvi" } }`). Timings and text are untouched |
 | `/api/notes/delete` | POST | Delete a recording and its sidecars |
 | `/api/notes/refresh` | POST | Recheck one note against disk (bypasses the duration cache) |
 | `/api/transcribe` | POST | Start a transcription job |

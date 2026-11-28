@@ -31,7 +31,9 @@ function renderJob(j: Job | null) {
   if (!j) { jobstrip.classList.remove("on"); return; }
   jobstrip.classList.add("on");
   jobTitle.textContent = j.title;
-  var pct = j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0;
+  // Files finished, plus how far through the current file its chunks are -
+  // otherwise a single long recording sits at 0% until the very end.
+  var pct = j.total ? Math.min(100, Math.round(((j.done + (j.running ? chunkFraction(j) : 0)) / j.total) * 100)) : 0;
   jobBar.style.width = pct + "%";
   jobPct.textContent = j.running ? pct + "%" : (j.error ? "failed" : "done");
   // No number here on purpose: a sub-status (like an adaptive-decode retry)
@@ -53,6 +55,22 @@ function renderJob(j: Job | null) {
       if (currentJob && !currentJob.running) jobstrip.classList.remove("on");
     }, 10000);
   }
+}
+
+// Share of the current file's audio whose chunks are finished (done or given
+// up on), weighted by duration since cuts land wherever the pauses are.
+function chunkFraction(j: Job): number {
+  var chunks = (j.chunks || []).filter(Boolean);
+  if (!chunks.length) return 0;
+  var total = 0, finished = 0;
+  chunks.forEach(function (c) {
+    var len = Math.max(0, c.end - c.start);
+    total += len;
+    if (c.state === "done" || c.state === "failed") finished += len;
+  });
+  // Capped below 1: the file isn't counted as done until it's actually saved
+  // (speaker labels and the write still happen after the last chunk).
+  return total ? Math.min(0.99, finished / total) : 0;
 }
 
 // One segment per chunk of the file being transcribed, as wide as the stretch

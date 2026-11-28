@@ -264,6 +264,9 @@ export async function createContext({
 
   function jobProgress(done: number, title?: string): void {
     if (!job) return;
+    // A file finished: its chunks belong to it, not to the next file, and
+    // the page adds their progress on top of `done`.
+    if (done !== job.done) job.chunks = null;
     job.done = done;
     if (title) job.title = title;
     broadcast("job", job);

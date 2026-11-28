@@ -332,13 +332,36 @@ before changing the API surface.
     phrase to that list makes vno *more* forgiving; adding a long one would
     blind the loop detector, which is why `isCommonPhrase` caps entries at
     four words.
-  - **Only `adaptive` rewrites the `.vtt` itself.** It runs each pass to a temp
-    `-of` prefix and writes the winner with `serializeCues`, because choosing
-    between candidate transcripts means holding them somewhere other than the
-    destination. `auto` and `manual` still let whisper.cpp write the final file
-    directly. A rung replaces the incumbent only if it flags *strictly fewer*
-    seconds, so escalating can never cost a transcript the user would have
-    accepted.
+  - **vno always writes the final `.vtt` itself, never whisper.cpp.** Every pass
+    in every mode runs to a temp `-of` prefix inside the run's work dir and is
+    parsed back. The chunks' cues are stitched (`lib/whisper/chunked.ts:stitch`),
+    speakers are laid over them, and the result is written with
+    `serializeCues`. A ladder rung replaces the incumbent only if it flags
+    *strictly fewer* seconds, so escalating can never cost a transcript the user
+    would have accepted. A rung that times out counts as "no better".
+- **Every recording is transcribed in chunks cut at silences** (`config.chunking`,
+  default on, at most 120s each). A short file is simply one chunk, so there's a
+  single code path. Each chunk gets a time limit learned from the run (`PassTimeout`,
+  distinct from a user cancel), up to two retries on the `anti-loop` and then
+  `no-flash-attn` rungs, and its own adaptive ladder. A chunk that never succeeds
+  becomes a `[mm:ss–mm:ss could not be transcribed]` placeholder cue rather than
+  failing the file. Device errors are the exception and still propagate, so the
+  callers' CPU fallback keeps working. Two rules are easy to break:
+  - **The language is detected once per file and pinned for every chunk.**
+    Auto-detect per chunk would let a recording switch language mid-transcript.
+  - **All intermediates live in one `vno-tx-*` temp dir, removed in `finally`.**
+    That covers the full WAV, chunk WAVs, per-pass `.vtt`s and the language probe.
+    Chunks are sliced from the WAV byte-for-byte just before use and deleted
+    straight after. Diarization gets its own AbortController and is stopped and
+    awaited before the dir is removed, because on Windows a WAV a child process
+    still has open can't be deleted.
+- **Speaker labels never cost a transcript.** sherpa-onnx (`lib/diarize/sherpa.ts`)
+  is optional, resolved by directory scan like whisper.cpp, and runs on the full WAV
+  in parallel with the chunk loop. Speaker identity has to be clustered over the
+  whole recording, never per chunk. `startDiarization` always resolves, to segments
+  or to null. Labels are stored as WebVTT `<v Speaker N>` voice tags, which
+  `parseCues` reads into `Cue.speaker` and the editor merge preserves via
+  `...cue`. A single detected voice produces no labels at all.
 - **The accelerator backend is fixed at install time, not probed at
   runtime.** Unlike the old Python/PyTorch path (which needed a slow torch
   probe to answer "is CUDA usable?" because a CPU-only torch wheel was a

@@ -27,6 +27,9 @@ export function parseTimestamp(ts: string): number {
 const CUE_LINE =
   /(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})/;
 
+/** `<v Speaker 1>` (or `<v.loud Speaker 1>`) at the start of a cue line. */
+const VOICE_TAG = /^\s*<v(?:\.[^\s>]*)?\s+([^>]+)>/;
+
 /**
  * Parses VTT or SRT content into an array of { start, end, text } cues, with
  * start/end in seconds. Cue numbering, the "WEBVTT" header, NOTE blocks and
@@ -46,14 +49,21 @@ export function parseCues(content: string): Cue[] {
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
 
     const textLines: string[] = [];
+    let speaker: string | undefined;
     i++;
     while (i < lines.length && lines[i].trim() !== "") {
+      // The WebVTT voice tag is how speaker labels are stored, so it has to be
+      // read before the blanket tag strip below throws it away with the rest.
+      if (speaker === undefined) {
+        const voice = VOICE_TAG.exec(lines[i]);
+        if (voice) speaker = voice[1].trim() || undefined;
+      }
       // Strip simple inline VTT tags (e.g. <c>, <00:00:01.000>) if present.
       textLines.push(lines[i].replace(/<[^>]*>/g, "").trim());
       i++;
     }
     const text = textLines.join(" ").replace(/\s+/g, " ").trim();
-    if (text) cues.push({ start, end, text });
+    if (text) cues.push(speaker ? { start, end, text, speaker } : { start, end, text });
   }
 
   return cues;
@@ -62,6 +72,23 @@ export function parseCues(content: string): Cue[] {
 /** Joins parsed cues back into a plain-text transcript, one cue per line. */
 export function cuesToPlainText(cues: Cue[]): string {
   return cues.map((c) => c.text).join("\n").trim() + "\n";
+}
+
+/**
+ * The transcript as text, one cue per line, with `Speaker N: ` at the start
+ * of each turn when the cues carry speaker labels. This is what the
+ * summarizer reads, and a conversation summarised without knowing who said
+ * what loses most of what made it a conversation.
+ */
+export function cuesToText(cues: Cue[]): string {
+  let last: string | undefined;
+  return cues
+    .map((c) => {
+      const turn = c.speaker && c.speaker !== last ? `${c.speaker}: ` : "";
+      last = c.speaker;
+      return turn + c.text;
+    })
+    .join("\n");
 }
 
 /** Seconds -> "00:01:02.500", the long VTT timestamp form. */
@@ -78,11 +105,18 @@ export function formatTimestamp(seconds: number): string {
 /**
  * Renders cues back into a WebVTT document. Used when a transcript is edited
  * in the browser: only the text changes, the original timings are written
- * back verbatim so follow-along highlighting keeps working.
+ * back verbatim so follow-along highlighting keeps working. A cue's speaker
+ * becomes a `<v>` voice tag - the standard WebVTT spelling, so any player
+ * that understands voices shows it, and any that doesn't just drops the tag.
  */
 export function serializeCues(cues: Cue[]): string {
   const body = cues
-    .map((c) => `${formatTimestamp(c.start)} --> ${formatTimestamp(c.end)}\n${String(c.text ?? "").trim()}`)
+    .map((c) => {
+      const text = String(c.text ?? "").trim();
+      // A `>` in a name would end the tag early, and the label is ours anyway.
+      const speaker = c.speaker ? c.speaker.replace(/[<>]/g, "").trim() : "";
+      return `${formatTimestamp(c.start)} --> ${formatTimestamp(c.end)}\n${speaker ? `<v ${speaker}>${text}` : text}`;
+    })
     .join("\n\n");
   return `WEBVTT\n\n${body}\n`;
 }

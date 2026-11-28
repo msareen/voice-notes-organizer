@@ -559,17 +559,34 @@ function renderTranscriptTab(host: TranscriptHost, note: Note, audio: DeckMedia)
   host._hlTargets = [];
   if (note.cues && note.cues.length) {
     var cueEls: HTMLDivElement[] = [];
+    // Speaker labels only appear where the speaker changes, the way a
+    // printed transcript reads - repeating "Speaker 2" on every line of a
+    // long answer is noise. Speakers alternate between two tints, which is
+    // enough to tell a back-and-forth apart without a palette per person.
+    var lastSpeaker: string | undefined;
+    var speakerOrder: string[] = [];
     note.cues.forEach(function (cue) {
       var el = document.createElement("div");
       el.className = "cue";
       var t = document.createElement("span");
       t.className = "t";
       t.textContent = fmt(cue.start);
+      var body = document.createElement("span");
+      if (cue.speaker && cue.speaker !== lastSpeaker) {
+        if (speakerOrder.indexOf(cue.speaker) < 0) speakerOrder.push(cue.speaker);
+        var spk = document.createElement("span");
+        spk.className = "spk" + (speakerOrder.indexOf(cue.speaker) % 2 ? " alt" : "");
+        spk.textContent = cue.speaker;
+        body.appendChild(spk);
+        el.classList.add("turn");
+      }
+      lastSpeaker = cue.speaker;
       var tx = document.createElement("span");
       markInto(tx, cue.text, state.searchTerm);
       host._hlTargets!.push({ el: tx, text: cue.text });
+      body.appendChild(tx);
       el.appendChild(t);
-      el.appendChild(tx);
+      el.appendChild(body);
       el.addEventListener("click", function () { audio.currentTime = cue.start; audio.play(); });
       host.appendChild(el);
       cueEls.push(el);

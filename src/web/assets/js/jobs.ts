@@ -17,6 +17,7 @@ var jobBar = document.getElementById("jobBar")!;
 var jobPct = document.getElementById("jobPct")!;
 var jobStatus = document.getElementById("jobStatus")!;
 var jobstripSub = document.getElementById("jobstripSub")!;
+var jobChunks = document.getElementById("jobChunks")!;
 var btnCancelJob = document.getElementById("btnCancelJob") as HTMLButtonElement;
 var opButtons = ["btnImport", "btnTranscribe", "btnCleanup"].map(function (id) {
   return document.getElementById(id) as HTMLButtonElement;
@@ -40,6 +41,7 @@ function renderJob(j: Job | null) {
   // space under the progress bar.
   jobStatus.textContent = j.status || "";
   jobstripSub.hidden = !j.status;
+  renderChunks(j);
   btnCancelJob.hidden = !j.running;
   btnCancelJob.disabled = false;
   opButtons.forEach(function (b) { b.disabled = !!j.running; });
@@ -51,6 +53,35 @@ function renderJob(j: Job | null) {
       if (currentJob && !currentJob.running) jobstrip.classList.remove("on");
     }, 10000);
   }
+}
+
+// One segment per chunk of the file being transcribed, as wide as the stretch
+// of audio it covers, coloured by state - so a two-hour recording reads as
+// "18 of 31 done, one retried, one failed" at a glance. Only shown for a
+// file that was actually split; a one-chunk file has nothing to add to the
+// main bar.
+function renderChunks(j: Job) {
+  var chunks = (j.chunks || []).filter(Boolean);
+  if (chunks.length < 2) {
+    jobChunks.hidden = true;
+    jobChunks.textContent = "";
+    return;
+  }
+  jobChunks.hidden = false;
+  var total = chunks[chunks.length - 1].end || 1;
+  var cells = jobChunks.children;
+  if (cells.length !== chunks.length) {
+    jobChunks.textContent = "";
+    chunks.forEach(function () { jobChunks.appendChild(document.createElement("i")); });
+  }
+  chunks.forEach(function (c, i) {
+    var cell = cells[i] as HTMLElement;
+    cell.style.flexGrow = String(Math.max(0.001, (c.end - c.start) / total));
+    cell.className = "c-" + c.state;
+    var mins = function (s: number) { var m = Math.floor(s / 60); var r = Math.round(s % 60); return m + ":" + (r < 10 ? "0" : "") + r; };
+    cell.title = "Chunk " + (i + 1) + " (" + mins(c.start) + "-" + mins(c.end) + "): " + c.state +
+      (c.attempt > 1 ? ", attempt " + c.attempt : "") + (c.reason ? " - " + c.reason : "");
+  });
 }
 
 btnCancelJob.addEventListener("click", function () {
@@ -118,6 +149,7 @@ export function reloadState(): Promise<StateResponse> {
     state.THEMES = s.themes || [];
     state.WHISPER = s.whisper;
     state.FFMPEG = s.ffmpeg;
+    state.DIARIZATION = Boolean(s.diarization);
     state.SUMMARIZATION = s.summarization || { available: false, models: [] };
     // Normally a no-op (page.ts stamped the same theme onto <html> before
     // first paint), but it's what re-applies the saved one if a preview was

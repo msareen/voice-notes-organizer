@@ -37,3 +37,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Claude Code: local settings stay local, but project skills are repo
 # knowledge and are meant to be shared.
 .claude/settings.local.json
+
+# sherpa-onnx binary + models (vno setup, local mode)
+sherpa-onnx/

@@ -35,6 +35,11 @@ interface SettingsPatch {
   summaryEnabled: boolean;
   decodeMode?: string;
   decodeManual?: Record<string, unknown>;
+  chunkingEnabled?: boolean;
+  chunkTargetSec?: number;
+  diarizeEnabled?: boolean;
+  diarizeSpeakers?: number | null;
+  diarizeThreshold?: number;
 }
 
 /** Every control in the manual-decode block, so onConfirm can read them back. */
@@ -60,6 +65,23 @@ interface TargetLevel {
   folders: string[];
 }
 
+/** A labelled number box in the settings grid; blank shows `placeholder`. */
+function numberInput(host: HTMLElement, labelText: string, value: number | null | undefined, placeholder: string): HTMLInputElement {
+  var field = document.createElement("div");
+  field.className = "field";
+  var label = document.createElement("label");
+  label.textContent = labelText;
+  field.appendChild(label);
+  var input = document.createElement("input");
+  input.type = "number";
+  input.step = "1";
+  input.placeholder = placeholder;
+  input.value = value === null || value === undefined ? "" : String(value);
+  field.appendChild(input);
+  host.appendChild(field);
+  return input;
+}
+
 function languageLabel(code: string): string {
   var found = state.LANGUAGES.filter(function (l) { return l.code === code; })[0];
   return found ? found.label : code;
@@ -79,6 +101,10 @@ export function openSettings(): void {
     crossAddBtn: HTMLButtonElement;
   var decodeModeSel: HTMLSelectElement;
   var decodeKnobs: DecodeKnobInputs;
+  var chunkSel: HTMLSelectElement,
+    chunkTargetInput: HTMLInputElement,
+    speakersSel: HTMLSelectElement,
+    speakerCountInput: HTMLInputElement;
   var summaryEnabledSel: HTMLSelectElement;
   var summaryModelSel: HTMLSelectElement | null;
   var summaryPromptTa: HTMLTextAreaElement | null;
@@ -447,6 +473,49 @@ export function openSettings(): void {
       decodeModeSel.addEventListener("change", syncDecodeMode);
       syncDecodeMode();
 
+      // Chunking and speaker labels: four controls, so they share a section
+      // rather than each getting a heading of their own.
+      var longSection = document.createElement("div");
+      longSection.className = "settings-full";
+      host.appendChild(longSection);
+      var longLabel = document.createElement("h4");
+      longLabel.textContent = "Long recordings & speakers";
+      var longHelp = helpToggle("Recordings are cut at their pauses into pieces of at most the length below, and each " +
+        "piece is transcribed on its own - with its own time limit, retries and loop check - then joined back into one " +
+        "transcript. A loop or a stalled pass then costs one piece, not the whole recording. Speaker labels mark who " +
+        "said what; they need the optional sherpa-onnx install (`vno setup --speakers`).");
+      longLabel.appendChild(longHelp.button);
+      longSection.appendChild(longLabel);
+      longSection.appendChild(longHelp.hint);
+
+      var chunkCfg = CONFIG.chunking || { enabled: true, targetSec: 120 };
+      chunkSel = selectField(longSection, "Split into chunks", [
+        { label: "On - cut at pauses (recommended)", value: "true" },
+        { label: "Off - one pass over the whole file", value: "false" }
+      ], String(chunkCfg.enabled !== false));
+      chunkTargetInput = numberInput(longSection, "Longest chunk (seconds)", chunkCfg.targetSec, "120");
+      chunkTargetInput.min = "30";
+      chunkTargetInput.max = "600";
+
+      var diarCfg = CONFIG.diarize || { enabled: true, numSpeakers: null, threshold: 0.7 };
+      speakersSel = selectField(longSection, "Speaker labels", state.DIARIZATION
+        ? [
+            { label: "On - label who spoke", value: "true" },
+            { label: "Off", value: "false" }
+          ]
+        : [
+            { label: "Not installed - run `vno setup --speakers`", value: String(diarCfg.enabled !== false) }
+          ], String(diarCfg.enabled !== false));
+      speakersSel.disabled = !state.DIARIZATION;
+      speakerCountInput = numberInput(longSection, "Number of speakers", diarCfg.numSpeakers, "auto");
+      speakerCountInput.min = "1";
+      speakerCountInput.max = "20";
+      speakerCountInput.disabled = !state.DIARIZATION;
+
+      var syncChunk = function () { chunkTargetInput.disabled = chunkSel.value !== "true"; };
+      chunkSel.addEventListener("change", syncChunk);
+      syncChunk();
+
       var sourcesSection = document.createElement("div");
       sourcesSection.className = "settings-full";
       host.appendChild(sourcesSection);
@@ -618,6 +687,13 @@ export function openSettings(): void {
         });
         return out;
       })();
+      patch.chunkingEnabled = chunkSel.value === "true";
+      if (chunkTargetInput.value.trim()) patch.chunkTargetSec = Number(chunkTargetInput.value);
+      if (state.DIARIZATION) {
+        patch.diarizeEnabled = speakersSel.value === "true";
+        var count = speakerCountInput.value.trim();
+        patch.diarizeSpeakers = count ? Number(count) : null;
+      }
       if (summaryModelSel) patch.summaryModel = summaryModelSel.value || null;
       if (summaryPromptTa) patch.summaryPrompt = summaryPromptTa.value.trim() || null;
       var sources = sourceRows

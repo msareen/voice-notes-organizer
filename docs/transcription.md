@@ -255,6 +255,86 @@ vno t note.m4a --decode manual    # your own flags, from `vno setting`
 [Troubleshooting](troubleshooting.md#the-transcript-repeats-the-same-sentence-over-and-over)
 for which to try first.
 
+## Long recordings: chunks, timeouts and retries
+
+Every recording is transcribed in pieces. vno finds the pauses with ffmpeg's
+`silencedetect`, cuts the audio in the middle of them into chunks of at most
+two minutes ([`chunking.targetSec`](configuration.md#chunking)), transcribes
+each chunk on its own, and joins the results back into one `.vtt` on the
+recording's timeline. A short recording is just one chunk.
+
+Why: whisper's failures are worst on long files. In one pass, a loop at
+minute 40 meant the adaptive ladder re-decoded the whole hour on every rung,
+and a pass stuck in a loop had no time limit at all. In chunks:
+
+- **Each chunk has a time limit**, learned from the run itself: four times the
+  median pace of the chunks already done, and never under 90 seconds. The
+  first chunk gets three times real time. A pass that runs past its limit is
+  stopped and retried.
+- **Each chunk gets up to two retries**, first on the `anti-loop` settings and
+  then on `no-flash-attn`. A pass that stalls is almost always stuck in a loop,
+  and those are the settings that break one.
+- **The adaptive ladder runs per chunk**, so only the bad two minutes are
+  re-decoded.
+- **A chunk that never succeeds becomes a placeholder** such as
+  `[24:00–26:00 could not be transcribed]`. The rest of the transcript is
+  kept, and the run reports the file as partial.
+- **The language is detected once per file**, on the stretch with the most
+  speech, and pinned for every chunk. Detecting per chunk would let a
+  recording switch language halfway through.
+
+The run reports each chunk as it goes:
+
+```
+▸ Split into 31 chunks at silences
+▸ Chunk 4/31 (6:02–8:00) done in 14s
+▸ Chunk 9/31 (16:01–18:00) timed out after 95s - retrying with "anti-loop"...
+▸ Chunk 9/31 (16:01–18:00) done in 22s (attempt 2, "anti-loop")
+▸ 31 chunks, 1 retried, 0 failed, 3 speakers
+```
+
+In the browser, the job strip shows the same information as a bar with one
+segment per chunk.
+
+The chunk WAVs, each pass's `.vtt` and the full-length WAV all live in a
+single temp folder, which is deleted when the run ends, whether it succeeded,
+failed or was cancelled. The `.vtt` next to the recording is the only file
+left behind.
+
+`vno t <file> --no-chunk` (or `chunking.enabled: false`) runs one pass over the
+whole file, the old behaviour, for comparing results on a suspect recording.
+
+## Speaker labels
+
+With the optional sherpa-onnx install, transcripts say who spoke:
+
+```
+00:00:00.000 --> 00:00:03.860
+<v Speaker 1>Good morning everyone, thanks for joining the weekly planning call.
+
+00:00:06.080 --> 00:00:10.780
+<v Speaker 2>Morning. I have the numbers from last week ready whenever you want them.
+```
+
+Labels use WebVTT's standard `<v>` voice tag. The browser UI shows a label
+wherever the speaker changes, and summaries are given the transcript with
+`Speaker N:` at each turn.
+
+Set it up with `vno setup --speakers`, or answer yes when plain `vno setup`
+asks. That's about 80MB: the sherpa-onnx binary, a pyannote segmentation model
+and a speaker-embedding model. Once it's installed, every transcription is
+labelled by default. Diarization runs on the CPU alongside the transcription
+and takes about four minutes per hour of audio.
+
+- **One voice means no labels.** A monologue doesn't need `Speaker 1:` on every
+  line.
+- **When you know how many people are talking**, `--speakers 2` (or
+  [`diarize.numSpeakers`](configuration.md#diarize)) gives better results than
+  letting the count be guessed.
+- **A failure never costs you the transcript.** If labelling breaks, the
+  transcript is written without labels and the log says why.
+- `--no-diarize` skips it for one run. `diarize.enabled: false` turns it off.
+
 ## Transcribe vs. translate
 
 | | Task | Result |

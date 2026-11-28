@@ -1,5 +1,5 @@
 import path from "node:path";
-import { accelState, crossLanguageState } from "../../../lib/whisper/whisper.ts";
+import { accelState, crossLanguageState, chunkingState, diarizeState } from "../../../lib/whisper/whisper.ts";
 import { decodeState, isDecodeMode, sanitizeManualDecode } from "../../../lib/whisper/decodeProfile.ts";
 import { resolveModelsDir as resolveWhisperModelsDir } from "../../../lib/whisper/whispercpp.ts";
 import { resolveModelsDir as resolveLlamaModelsDir } from "../../../lib/llama/llamacpp.ts";
@@ -28,6 +28,11 @@ interface SettingsBody {
   useGpu?: unknown;
   decodeMode?: unknown;
   decodeManual?: unknown;
+  chunkingEnabled?: unknown;
+  chunkTargetSec?: unknown;
+  diarizeEnabled?: unknown;
+  diarizeSpeakers?: unknown;
+  diarizeThreshold?: unknown;
 }
 
 /** POST /api/settings, POST /api/sources, POST /api/sources/explore. */
@@ -98,6 +103,18 @@ export function createSettingsRoutes(ctx: ServerContext) {
     }
     if ("decodeManual" in body) {
       config.decode = { ...decodeState(config), manual: sanitizeManualDecode(body.decodeManual) };
+    }
+    // Each through its defaulting helper, so an out-of-range number from the
+    // page lands on the same clamp a hand-edited config.json would.
+    if ("chunkingEnabled" in body) config.chunking = { ...chunkingState(config), enabled: Boolean(body.chunkingEnabled) };
+    if ("chunkTargetSec" in body) config.chunking = chunkingState({ chunking: { ...chunkingState(config), targetSec: Number(body.chunkTargetSec) } });
+    if ("diarizeEnabled" in body) config.diarize = { ...diarizeState(config), enabled: Boolean(body.diarizeEnabled) };
+    if ("diarizeSpeakers" in body) {
+      const n = body.diarizeSpeakers === null || body.diarizeSpeakers === "" ? null : Number(body.diarizeSpeakers);
+      config.diarize = diarizeState({ diarize: { ...diarizeState(config), numSpeakers: n } });
+    }
+    if ("diarizeThreshold" in body) {
+      config.diarize = diarizeState({ diarize: { ...diarizeState(config), threshold: Number(body.diarizeThreshold) } });
     }
     if ("openWhenDone" in body) config.openWhenDone = Boolean(body.openWhenDone);
     if ("rememberDeletions" in body) config.rememberDeletions = Boolean(body.rememberDeletions);

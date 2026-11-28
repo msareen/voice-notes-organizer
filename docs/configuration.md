@@ -51,6 +51,8 @@ time.
 | `transcribeLanguage` | ✅ | ✅ | ✅ |
 | `crossLanguage` | ✅ | ✅ | ✅ |
 | `decode` | ✅ | ✅ | ✅ |
+| `chunking` | ✅ | ✅ | ✅ |
+| `diarize` | ✅ | ✅ (once installed) | ✅ |
 | `openWhenDone` | ✅ | ✅ | ✅ |
 | `rememberDeletions` | ✅ | ✅ | ✅ |
 | `port` | ✅ | — (see below) | ✅ |
@@ -305,6 +307,38 @@ Editable from `vno setting` → *Transcription quality* and the UI's Settings
 dialog, which show the individual flags only in `manual` mode. `vno t <file>
 --decode <mode>` overrides `mode` for a single run without changing anything
 here — the fastest way to compare a suspect recording against `auto`.
+
+## `chunking`
+
+```json
+"chunking": { "enabled": true, "targetSec": 120 }
+```
+
+Splits every recording at its pauses into chunks of at most `targetSec`
+seconds (clamped to 30–600), then transcribes them one by one. Each chunk gets
+its own time limit, retries and hallucination check, and the pieces are joined
+back into one `.vtt`. See [Long recordings](transcription.md#long-recordings-chunks-timeouts-and-retries).
+`enabled: false` (or `vno t --no-chunk` for one run) means one pass over the
+whole file.
+
+The `VNO_CHUNK_TIMEOUT_SEC` environment variable sets a fixed per-pass time
+limit in place of the learned one. It's meant for reproducing a timeout on
+purpose, not for everyday use.
+
+## `diarize`
+
+```json
+"diarize": { "enabled": true, "numSpeakers": null, "threshold": 0.7 }
+```
+
+Speaker labels, via the optional sherpa-onnx install (`vno setup --speakers`).
+Without that install, this block does nothing.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Label speakers when sherpa-onnx is installed |
+| `numSpeakers` | How many people speak, if you know. `null` lets clustering decide per recording. `vno t --speakers <n>` sets it for one run |
+| `threshold` | Clustering distance, used when the count is unknown. Higher merges voices (fewer speakers); lower splits them (more). 0.6–0.8 separated four speakers reliably in testing |
 
 ## `accel`
 

@@ -137,6 +137,50 @@ export interface ManualDecode {
   suppressNst: boolean;
 }
 
+/**
+ * Chunked transcription. A long recording is where whisper loops worst, and
+ * a loop in one pass used to cost a re-decode of the whole file. Splitting at
+ * silences into ~2 minute pieces bounds both: each chunk gets its own
+ * timeout, its own retries and its own hallucination check, so only the
+ * bad two minutes are ever re-done. See lib/whisper/chunked.ts.
+ */
+export interface ChunkSettings {
+  /** false = one pass over the whole file, vno's behaviour before chunking. */
+  enabled: boolean;
+  /** Longest a chunk may be, in seconds. Cuts land in a silence at or before this. */
+  targetSec: number;
+}
+
+/**
+ * Speaker labels. Entirely optional: with sherpa-onnx not installed, or
+ * `enabled` false, transcripts come out exactly as they always did.
+ */
+export interface DiarizeSettings {
+  enabled: boolean;
+  /** Known speaker count, or null to let clustering decide. */
+  numSpeakers: number | null;
+  /** Clustering threshold when the count is unknown - larger means fewer speakers. */
+  threshold: number;
+}
+
+/** One chunk's state in a chunked transcription, for the job strip and the log. */
+export type ChunkState = "pending" | "running" | "retrying" | "done" | "failed";
+
+export interface ChunkProgress {
+  /** 0-based. */
+  index: number;
+  total: number;
+  /** Seconds into the recording. */
+  start: number;
+  end: number;
+  state: ChunkState;
+  /** 1 for the first try. */
+  attempt: number;
+  elapsedMs: number;
+  /** Why it's retrying or failed, when it is. */
+  reason?: string;
+}
+
 export interface Config {
   target: string;
   sources: Source[];
@@ -149,6 +193,10 @@ export interface Config {
   crossLanguage: CrossLanguage;
   /** How hard to work for a clean transcript - see DecodeSettings. */
   decode: DecodeSettings;
+  /** Splitting a recording at silences and transcribing it piece by piece - see ChunkSettings. */
+  chunking: ChunkSettings;
+  /** Labelling who spoke, via the optional sherpa-onnx install - see DiarizeSettings. */
+  diarize: DiarizeSettings;
   rememberDeletions: boolean;
   openWhenDone: boolean;
   /** Port the viewer serves on. See cli/visualize.ts:DEFAULT_PORT for why it's fixed rather than picked per run. */
@@ -198,6 +246,8 @@ export interface Cue {
   start: number;
   end: number;
   text: string;
+  /** "Speaker 1"... - written as a WebVTT `<v>` voice tag. Absent when unlabelled or only one speaker. */
+  speaker?: string;
 }
 
 export type TranscriptExt = ".vtt" | ".srt" | ".txt";
@@ -329,6 +379,8 @@ export interface Job {
   lines: string[];
   /** Short "what's happening right now" line - e.g. an adaptive-decode retry in progress. Cleared on a fresh job. */
   status: string | null;
+  /** The current file's chunks, when it's being transcribed in chunks. Reset per file. */
+  chunks?: ChunkProgress[] | null;
 }
 
 /**
@@ -345,6 +397,8 @@ export interface StateConfig {
   transcribeLanguage: string;
   crossLanguage: CrossLanguage;
   decode: DecodeSettings;
+  chunking: ChunkSettings;
+  diarize: DiarizeSettings;
   summaryModel: string | null;
   summaryPrompt: string | null;
   summaryEnabled: boolean;
@@ -374,6 +428,8 @@ export interface StateResponse {
   themes: readonly Theme[];
   ffmpeg: boolean;
   whisper: boolean;
+  /** Optional: whether sherpa-onnx and its two models are installed, so transcripts get speaker labels. */
+  diarization: boolean;
   /** Optional: whether summarization (llama.cpp + at least one valid model) is usable right now. */
   summarization: { available: boolean; models: string[]; defaultPrompt: string };
   job: Job | null;

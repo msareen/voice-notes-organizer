@@ -8,8 +8,11 @@ import {
   isDeviceError,
   lastLine,
   resolveLanguagePlan,
+  resolvePipelinePlan,
+  resultNote,
   TranscriptionCancelled,
 } from "../../../lib/whisper/whisper.ts";
+import type { TranscribeResult } from "../../../lib/whisper/whisper.ts";
 import { resolveDecodePlan } from "../../../lib/whisper/decodeProfile.ts";
 import { isLanguageChoice } from "../../../lib/shared/languages.ts";
 import { MODELS } from "../constants.ts";
@@ -27,7 +30,7 @@ export interface WhisperRunOptions {
 }
 
 /** Runs whisper over one file, with this job's shared device decision. */
-export type WhisperRun = (file: string) => Promise<void>;
+export type WhisperRun = (file: string) => Promise<TranscribeResult>;
 
 /**
  * One job's whisper runs, sharing the device decision across its files.
@@ -47,6 +50,7 @@ export function createWhisperRunner(ctx: ServerContext) {
     let device: string = resolveAccel(ctx.config);
     const { language, crossLanguage } = resolveLanguagePlan(ctx.config, languageOverride);
     const decode = resolveDecodePlan(ctx.config);
+    const { chunking, diarize } = resolvePipelinePlan(ctx.config);
     const signal = ctx.jobSignal();
     if (device !== "cpu") {
       const accel = accelState(ctx.config);
@@ -54,10 +58,22 @@ export function createWhisperRunner(ctx: ServerContext) {
       if (accelUnasked(ctx.config)) ctx.jobLog("Turn this off in Settings if you'd rather stay on the CPU.");
     }
 
-    return async function run(file: string): Promise<void> {
+    const shared = {
+      model,
+      translate,
+      language,
+      crossLanguage,
+      decode,
+      chunking,
+      diarize,
+      signal,
+      onOutput: (line: string) => ctx.jobLog(line),
+      onChunk: ctx.jobChunk,
+    };
+
+    return async function run(file: string): Promise<TranscribeResult> {
       try {
-        await transcribeFile(file, { model, translate, device, language, crossLanguage, decode, signal, onOutput: (line) => ctx.jobLog(line) });
-        return;
+        return await transcribeFile(file, { ...shared, device });
       } catch (err) {
         if (err instanceof TranscriptionCancelled) throw err;
         if (device === "cpu" || !isDeviceError(errorMessage(err))) throw err;
@@ -65,7 +81,7 @@ export function createWhisperRunner(ctx: ServerContext) {
         ctx.jobLog("Falling back to the CPU for the rest of this job.");
         device = "cpu";
       }
-      await transcribeFile(file, { model, translate, device: "cpu", language, crossLanguage, decode, signal, onOutput: (line) => ctx.jobLog(line) });
+      return await transcribeFile(file, { ...shared, device: "cpu" });
     };
   };
 }
@@ -114,11 +130,12 @@ export function createTranscribeRoutes(ctx: ServerContext) {
         ctx.jobLog(`[${done + 1}/${rels.length}] ${verb} ${rel}`);
         console.log(chalk.cyan(`\n[${done + 1}/${rels.length}] ${verb} ${rel} (from the browser)...`));
         try {
-          await runWhisper(full!);
+          const result = await runWhisper(full!);
           done++;
           const savedTo = rel.replace(/\.[^.]+$/, ".vtt");
-          ctx.jobLog(`Saved ${savedTo}`);
-          console.log(chalk.green(`Saved -> ${savedTo}`));
+          const note = resultNote(result);
+          ctx.jobLog(`Saved ${savedTo}${note}`);
+          console.log(chalk.green(`Saved -> ${savedTo}${note}`));
         } catch (err) {
           if (err instanceof TranscriptionCancelled) {
             cancelled = true;

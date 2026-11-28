@@ -125,6 +125,9 @@ program
     "--decode <mode>",
     "how hard to work for a clean transcript for this run only: auto, adaptive or manual (default: your `vno setting` choice)"
   )
+  .option("--no-chunk", "one whisper pass over the whole file instead of ~2 minute chunks split at silences (this run only)")
+  .option("--no-diarize", "don't label speakers, even with sherpa-onnx installed (this run only)")
+  .option("--speakers <n>", "how many people are speaking, when you know - better labels than letting it guess (this run only)")
   .option(
     "-o, --output <path>",
     "write the transcript to this path instead of next to the source file, or \"-\" for stdout (only with a direct file argument)"
@@ -149,6 +152,8 @@ program
         ["vno t interview.mp3 -m small", "use a different model for this run"],
         ["vno t --translate", "translate to English instead of verbatim"],
         ["vno t interview.mp3 --decode auto", "one plain pass, no loop detection or retries"],
+        ["vno t interview.mp3 --no-chunk", "the whole file in one pass, to compare against chunking"],
+        ["vno t interview.mp3 --speakers 2", "label two speakers (needs sherpa-onnx - see `vno setup`)"],
         ["vno t -s \"Feb 2023\"", "pre-filter the picker by name or date"],
         ["vno t -f", "pick from every file, including already-done ones"],
       ]) +
@@ -170,6 +175,9 @@ program
       filter: opts.filter,
       translate: Boolean(opts.translate),
       decode: opts.decode,
+      noChunk: opts.chunk === false,
+      noDiarize: opts.diarize === false,
+      speakers: opts.speakers ? Number(opts.speakers) || null : null,
       output: opts.output,
       open: opts.open,
     });
@@ -373,6 +381,7 @@ program
   .option("--remove-model [name]", "delete installed models to reclaim disk space; bare, opens a picker")
   .option("--llama", "install llama.cpp for transcript summarization (optional; never installed otherwise)")
   .option("--summary-model <name>", "fetch this summarization model non-interactively; pair with --llama if llama.cpp isn't installed yet")
+  .option("--speakers", "install sherpa-onnx for speaker labels (optional; plain `vno setup` asks first)")
   .addHelpText(
     "after",
     examples([
@@ -384,6 +393,7 @@ program
       ["vno setup --list-models", "show which models are already on disk"],
       ["vno setup --remove-model", "pick installed models to delete and reclaim the space"],
       ["vno setup --llama", "install llama.cpp and pick a summarization model"],
+      ["vno setup --speakers", "install speaker labels (who said what)"],
       ["vno setup --llama --summary-model phi-4-mini", "install llama.cpp with a specific model, no prompts"],
     ]) +
       chalk.dim(
@@ -404,6 +414,7 @@ program
       listModelsOnly: Boolean(opts.listModels),
       llama: Boolean(opts.llama),
       summaryModel: opts.summaryModel || null,
+      speakers: Boolean(opts.speakers),
       removeModel: opts.removeModel ?? null,
     });
   });

@@ -229,6 +229,9 @@ export async function transcribeFile(
     const forwardAbort = () => diarizeAbort.abort();
     signal?.addEventListener("abort", forwardAbort);
     let diarizeRun: Promise<SpeakerSegment[] | null> | null = null;
+    // Whether labelling has already finished (or never started) by the time
+    // the last chunk is done - only an unfinished run is worth a "waiting" line.
+    let diarizeSettled = false;
     let whisperOutput = "";
     let result: TranscribeResult = EMPTY_RESULT;
 
@@ -239,7 +242,9 @@ export async function transcribeFile(
       await convertToWav(ffmpeg!, inputPath, wavPath, signal);
       const info = await readWavInfo(wavPath);
 
-      diarizeRun = startDiarization(wavPath, diarizeSettings, { device, signal: diarizeAbort.signal, onOutput });
+      diarizeRun = startDiarization(wavPath, diarizeSettings, { device, signal: diarizeAbort.signal, onOutput }).finally(() => {
+        diarizeSettled = true;
+      });
 
       // Runs against the WAV we just made, so guiding the language costs a
       // model load and one 30s encoder window - not a second conversion.
@@ -312,7 +317,7 @@ export async function transcribeFile(
 
       let speakers = 0;
       if (diarizeRun) {
-        status("Finishing speaker labels...", onOutput);
+        if (!diarizeSettled) status("Finishing speaker labels...", onOutput);
         const segments = await diarizeRun;
         if (segments) {
           const labelled = assignSpeakers(cues, segments);

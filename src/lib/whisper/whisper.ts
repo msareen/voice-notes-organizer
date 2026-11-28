@@ -626,7 +626,13 @@ async function transcribeChunks(
     const chunkWav = total === 1 ? job.wavPath : path.join(workDir, `chunk-${String(chunk.index + 1).padStart(3, "0")}.wav`);
     if (total > 1) await sliceWav(info, job.wavPath, chunk.start, chunk.end, chunkWav);
     try {
+      // Chunks run in order, so once this one finishes everything up to its
+      // end is done - the share of audio, not of chunks, since cuts land
+      // wherever the pauses are.
+      const totalSec = chunks[chunks.length - 1].end || 1;
+      const progressAfter = `${Math.round((chunk.end / totalSec) * 100)}%`;
       const result = await transcribeChunk(binaryPath, {
+        progressAfter,
         job: {
           ...job,
           wavPath: chunkWav,
@@ -662,6 +668,8 @@ interface ChunkRun {
   workDir: string;
   plan: DecodePlan;
   report: (chunk: ChunkPlan, state: ChunkState, attempt: number, elapsedMs: number, reason?: string) => void;
+  /** How much of the recording is behind us once this chunk finishes, e.g. "54%" - for the terminal, which has no bar. */
+  progressAfter: string;
 }
 
 /**
@@ -678,7 +686,7 @@ interface ChunkRun {
  */
 async function transcribeChunk(
   binaryPath: string,
-  { job, chunk, total, rates, workDir, plan, report }: ChunkRun
+  { job, chunk, total, rates, workDir, plan, report, progressAfter }: ChunkRun
 ): Promise<{ cues: Cue[]; output: string; attempts: number; failed: boolean }> {
   const duration = Math.max(1, chunk.end - chunk.start);
   const label = total > 1 ? `Chunk ${chunk.index + 1}/${total} (${clock(chunk.start)}–${clock(chunk.end)})` : "Transcript";
@@ -702,7 +710,12 @@ async function transcribeChunk(
       if (attempt === 0) rates.push(elapsedMs / 1000 / duration);
       report(chunk, "done", attempt + 1, elapsedMs);
       if (total > 1) {
-        status(`${label} done in ${Math.round(elapsedMs / 1000)}s` + (attempt > 0 ? ` (attempt ${attempt + 1}, "${retryRung!.name}")` : ""), job.onOutput);
+        status(
+          `${label} done in ${Math.round(elapsedMs / 1000)}s` +
+            (attempt > 0 ? ` (attempt ${attempt + 1}, "${retryRung!.name}")` : "") +
+            ` - ${progressAfter} of the recording`,
+          job.onOutput
+        );
       }
       return { cues: result.cues, output: result.output, attempts: attempt + 1, failed: false };
     } catch (err) {
@@ -718,7 +731,11 @@ async function transcribeChunk(
   }
 
   report(chunk, "failed", RETRIES.length + 1, 0, reason);
-  status(`${label} couldn't be transcribed (${reason}) - left a placeholder in the transcript.`, job.onOutput);
+  if (total > 1) {
+    status(`${label} couldn't be transcribed (${reason}) - left a placeholder in the transcript - ${progressAfter} of the recording`, job.onOutput);
+  } else {
+    status(`${label} couldn't be transcribed (${reason}) - left a placeholder in the transcript.`, job.onOutput);
+  }
   return {
     cues: [{ start: 0, end: duration, text: `[${clock(chunk.start)}–${clock(chunk.end)} could not be transcribed]` }],
     output: "",

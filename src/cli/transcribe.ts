@@ -1,5 +1,6 @@
 import fs from "fs-extra";
 import path from "node:path";
+import os from "node:os";
 import chalk from "chalk";
 import { loadConfig } from "../lib/config.ts";
 import { findMediaFiles } from "../lib/import/sync.ts";
@@ -48,6 +49,12 @@ export interface TranscribeManyOptions {
   diarize?: DiarizeSettings | null;
   /** Move every progress line to stderr, so stdout stays clean for `-o -`. */
   toStderr?: boolean;
+  /**
+   * Where each file's `.vtt` goes, when not beside the recording. Used by
+   * `-o`, so an explicit destination is written directly and an existing
+   * sidecar `.vtt` is never touched.
+   */
+  outputFor?: ((file: string) => string) | null;
 }
 
 /**
@@ -68,6 +75,7 @@ export async function transcribeMany(
     chunking = null,
     diarize = null,
     toStderr = false,
+    outputFor = null,
   }: TranscribeManyOptions = {}
 ): Promise<number> {
   const gerund = translate ? "Translating" : "Transcribing";
@@ -85,10 +93,12 @@ export async function transcribeMany(
   let done = 0;
   for (const f of files) {
     log(chalk.cyan(`\n[${done + 1}/${files.length}] ${gerund} ${path.basename(f)}...`));
-    const shared = { model, translate, language, crossLanguage, decode, chunking, diarize, onOutput };
+    const outputPath = outputFor ? outputFor(f) : null;
+    const savedTo = outputPath ?? transcriptPathFor(f);
+    const shared = { model, translate, language, crossLanguage, decode, chunking, diarize, onOutput, outputPath };
     try {
       const result = await transcribeFile(f, { ...shared, device: current });
-      log(chalk.green(`Saved -> ${transcriptPathFor(f)}${resultNote(result)}`));
+      log(chalk.green(`Saved -> ${savedTo}${resultNote(result)}`));
       done++;
       continue;
     } catch (err) {
@@ -108,7 +118,7 @@ export async function transcribeMany(
 
     try {
       const result = await transcribeFile(f, { ...shared, device: "cpu" });
-      log(chalk.green(`Saved -> ${transcriptPathFor(f)}${resultNote(result)}`));
+      log(chalk.green(`Saved -> ${savedTo}${resultNote(result)}`));
       done++;
     } catch (err) {
       log(chalk.red(`Failed to ${verb} ${path.basename(f)}: ${errorMessage(err)}`));
@@ -159,36 +169,40 @@ async function runTranscribeDirect({ file, output, model, translate, decode, pip
     say(chalk.dim(`\nUsing accelerated transcription${accel.name ? ` (${accel.name})` : ""}.`));
   }
 
-  const done = await transcribeMany([resolved], {
-    model: chosenModel,
-    translate,
-    device,
-    toStderr: toStdout,
-    decode: resolveDecodePlan(config, decode),
-    ...resolvePipelinePlan(config, pipeline),
-    ...resolveLanguagePlan(config),
-  });
-  if (done === 0) return false;
-
-  const produced = transcriptPathFor(resolved);
-
+  // With `-o`, the transcript is written straight to its destination rather
+  // than beside the recording and then moved. Moving failed outright when the
+  // destination *was* the sidecar path ("Source and destination must not be
+  // the same"), and for any other destination it first overwrote an existing
+  // sidecar `.vtt`, then moved it away. For `-o -` the destination is a temp
+  // file that's printed and removed: a sidecar left behind would quietly mark
+  // the recording as transcribed.
+  let dest: string | null = null;
+  let tempDir: string | null = null;
   if (toStdout) {
-    // whisper.cpp always writes beside the source, so this is a read-then-clean
-    // rather than a redirect. Removing it matters: the file wasn't asked for,
-    // and leaving it behind would quietly mark the recording as transcribed.
-    const text = await fs.readFile(produced, "utf8");
-    process.stdout.write(text);
-    await fs.remove(produced).catch(() => {});
-    return true;
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "vno-out-"));
+    dest = path.join(tempDir, path.basename(transcriptPathFor(resolved)));
+  } else if (output) {
+    dest = path.resolve(process.cwd(), output);
+    await fs.ensureDir(path.dirname(dest));
   }
 
-  if (output) {
-    const dest = path.resolve(process.cwd(), output);
-    await fs.ensureDir(path.dirname(dest));
-    await fs.move(produced, dest, { overwrite: true });
-    say(chalk.green(`Moved -> ${dest}`));
+  try {
+    const done = await transcribeMany([resolved], {
+      model: chosenModel,
+      translate,
+      device,
+      toStderr: toStdout,
+      outputFor: dest ? () => dest : null,
+      decode: resolveDecodePlan(config, decode),
+      ...resolvePipelinePlan(config, pipeline),
+      ...resolveLanguagePlan(config),
+    });
+    if (done === 0) return false;
+    if (toStdout && dest) process.stdout.write(await fs.readFile(dest, "utf8"));
+    return true;
+  } finally {
+    if (tempDir) await fs.remove(tempDir).catch(() => {});
   }
-  return true;
 }
 
 /** A file the picker could offer, before its display metadata is filled in. */

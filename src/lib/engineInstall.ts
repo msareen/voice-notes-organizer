@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import fs from "fs-extra";
+import { realpath } from "node:fs/promises";
 import type { AccelBackend } from "../types.ts";
 
 /**
@@ -24,14 +25,25 @@ export const isWindows = os.platform() === "win32";
 export const isMac = os.platform() === "darwin";
 
 // vno is a globally-installed CLI, not a project you `bun install` into, so
-// "local" has no cwd to anchor to. The natural equivalent is beside vno's own
-// install - resolved off import.meta.url the same way the server finds its
-// asset directory - so the binary/model set travels with this install of vno
-// and survives an update in place.
+// "local" has no cwd to anchor to: it means beside vno's own install,
+// resolved off import.meta.url the same way the server finds its asset
+// directory. For a `bun install -g` that's a folder inside the package
+// manager's global node_modules - one it owns and may replace on update - so
+// local is opt-in only (`vno setup --local`), meant for working on vno from a
+// checkout. Everything defaults to global.
 export const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-/** Which install root a call targets: beside this vno install, or under $HOME. */
+/** Which install root a call targets: under $HOME (the default), or beside this vno install (development). */
 export type InstallMode = "local" | "global";
+
+/** Where installs and downloads go unless `vno setup --local` asked otherwise. */
+export const DEFAULT_INSTALL_MODE: InstallMode = "global";
+
+/** Printed whenever something is about to be installed into the local root. */
+export const LOCAL_INSTALL_WARNING =
+  "Local install: this goes beside this copy of vno, which is meant for vno development. " +
+  "Under a `bun install -g`, that folder belongs to the package manager and an update can remove it. " +
+  "Leave out --local to install globally instead.";
 
 /** The binary an install produced or was pointed at, as recorded in vno-install.json. */
 export interface BinaryRecord {
@@ -79,7 +91,7 @@ export interface EngineRoot {
 }
 
 /** Where `engine`'s folder lives for the given mode. */
-export function resolveInstallRoot(engine: EngineRoot, mode: InstallMode = "local"): string {
+export function resolveInstallRoot(engine: EngineRoot, mode: InstallMode = DEFAULT_INSTALL_MODE): string {
   if (mode === "global") {
     if (isWindows) {
       const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
@@ -118,7 +130,7 @@ export async function writeManifest(engine: EngineRoot, root: string, data: Inst
   await fs.writeJson(paths.manifestPath, { ...data, description: engine.manifestDescription }, { spaces: 2 });
 }
 
-/** Both install roots, local first - used by resolution that must check both. */
+/** Both install roots, local first (an explicit `--local` dev install wins) - used by resolution that must check both. */
 export function bothInstallRoots(engine: EngineRoot): string[] {
   return [resolveInstallRoot(engine, "local"), resolveInstallRoot(engine, "global")];
 }
@@ -277,7 +289,7 @@ export async function registerExternalBinary(
   defaultVersion: string,
   inputPath: string,
   {
-    mode = "local",
+    mode = DEFAULT_INSTALL_MODE,
     backend = "unknown",
     name = null,
   }: { mode?: InstallMode; backend?: AccelRecord["backend"]; name?: string | null } = {}
@@ -547,4 +559,283 @@ export async function ensureGitignoreEntry(engine: EngineRoot, mode: InstallMode
     gitignorePath,
     `${separator}\n# ${engine.folderName} binary + models (vno setup, local mode)\n${engine.folderName}/\n`
   );
+}
+
+// ---------------------------------------------------------------------------
+// Moving an install between the local and global roots
+//
+// `vno setup --global` / `--local` consolidate everything into the chosen
+// root instead of leaving a second copy behind: the binary, every model, and
+// every absolute path vno recorded about them. Both roots are fixed,
+// computable paths, so a move is "move the files, then rewrite any recorded
+// path that pointed inside the old root" - nothing else knows where they were.
+
+/** If `p` is an absolute path inside `from`, the same path under `to`; otherwise null. */
+export function rebasePath(p: string, from: string, to: string): string | null {
+  if (!path.isAbsolute(p)) return null;
+  const rel = path.relative(path.resolve(from), path.resolve(p));
+  if (rel === "") return path.resolve(to);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return path.join(path.resolve(to), rel);
+}
+
+/** `rebasePath` against any of several spellings of the same folder. */
+export function rebasePathFromAny(p: string, fromAliases: string[], to: string): string | null {
+  for (const from of fromAliases) {
+    const rebased = rebasePath(p, from, to);
+    if (rebased) return rebased;
+  }
+  return null;
+}
+
+/**
+ * The path with symlinks, junctions and Windows 8.3 short names (`MANASV~1`)
+ * expanded, when it exists; otherwise just resolved. Paths are compared as
+ * text, and Windows hands out both spellings of the same folder - a manifest
+ * written under one would otherwise never match a root resolved under the other.
+ */
+export async function canonicalPath(p: string): Promise<string> {
+  return realpath(p).catch(() => path.resolve(p));
+}
+
+/** Applies `fn` to every string anywhere inside `value`. */
+async function mapStrings<T>(value: T, fn: (s: string) => Promise<string> | string): Promise<T> {
+  if (typeof value === "string") return (await fn(value)) as T;
+  if (Array.isArray(value)) return (await Promise.all(value.map((v) => mapStrings(v, fn)))) as T;
+  if (value && typeof value === "object") {
+    const entries = await Promise.all(
+      Object.entries(value as Record<string, unknown>).map(async ([k, v]) => [k, await mapStrings(v, fn)] as const)
+    );
+    return Object.fromEntries(entries) as T;
+  }
+  return value;
+}
+
+/** What one `relocateInstall` did, for the caller to report. */
+export interface RelocationReport {
+  from: string;
+  to: string;
+  /** Paths relative to the root, moved into `to`. */
+  moved: string[];
+  /** Already present (same size) in `to`, so the copy in `from` was deleted. */
+  duplicatesRemoved: string[];
+  /** Left behind in `from`, with why - a clash with a different file, or a failed move. */
+  kept: { path: string; reason: string }[];
+  /** Bytes moved. */
+  bytes: number;
+  /** Whether `from` ended up empty and was deleted. */
+  sourceRemoved: boolean;
+  /** Every spelling `from` had before the move - for rebasing paths recorded elsewhere (config). */
+  fromAliases: string[];
+}
+
+/**
+ * Files the OS's file browser leaves in any folder it has shown: Finder's
+ * `.DS_Store` and `._*` resource forks, Explorer's `Thumbs.db` and
+ * `desktop.ini`. They aren't part of an install, so they never count as
+ * something to move, and a folder holding only these counts as empty.
+ */
+const OS_CLUTTER = /^(\.DS_Store|\._.*|Thumbs\.db|desktop\.ini)$/i;
+
+async function hasEntries(dir: string): Promise<boolean> {
+  const entries = await fs.readdir(dir).catch(() => null);
+  return Boolean(entries && entries.some((name) => !OS_CLUTTER.test(name)));
+}
+
+/** Files under `dir`, as paths relative to it (OS clutter left out). */
+async function listFilesRecursive(dir: string, prefix = ""): Promise<string[]> {
+  const entries = await fs.readdir(path.join(dir, prefix), { withFileTypes: true }).catch(() => []);
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (OS_CLUTTER.test(entry.name)) continue;
+    const rel = path.join(prefix, entry.name);
+    if (entry.isDirectory()) files.push(...(await listFilesRecursive(dir, rel)));
+    else files.push(rel);
+  }
+  return files;
+}
+
+/** Deletes empty directories (OS clutter aside) bottom-up under (and including) `dir`. */
+async function pruneEmptyDirs(dir: string): Promise<void> {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => null);
+  if (!entries) return;
+  for (const entry of entries) {
+    if (entry.isDirectory()) await pruneEmptyDirs(path.join(dir, entry.name));
+  }
+  if (!(await hasEntries(dir))) await fs.remove(dir).catch(() => {});
+}
+
+async function pathSize(p: string): Promise<number> {
+  const stats = await fs.stat(p).catch(() => null);
+  if (!stats) return 0;
+  if (!stats.isDirectory()) return stats.size;
+  let total = 0;
+  for (const rel of await listFilesRecursive(p)) total += (await fs.stat(path.join(p, rel)).catch(() => null))?.size ?? 0;
+  return total;
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(0)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+}
+
+/** What `relocateInstall` would move, worked out without touching anything. */
+export interface RelocationPlan {
+  from: string;
+  to: string;
+  /** Top-level pieces (`bin`, each model file, anything else), relative to the root, with their sizes. */
+  items: { path: string; bytes: number }[];
+  /** Upper bound: duplicates already in `to` are deleted rather than moved. */
+  totalBytes: number;
+}
+
+/** The dry run behind the "move it?" questions. Null when the other root has nothing in it. */
+export async function planRelocation(engine: EngineRoot, to: InstallMode): Promise<RelocationPlan | null> {
+  const from = resolveInstallRoot(engine, to === "global" ? "local" : "global");
+  const dest = resolveInstallRoot(engine, to);
+  if (path.resolve(from) === path.resolve(dest) || !(await hasEntries(from))) return null;
+  const items: RelocationPlan["items"] = [];
+  for (const name of await fs.readdir(from).catch(() => [] as string[])) {
+    if (name === "vno-install.json" || OS_CLUTTER.test(name)) continue;
+    if (name === "models") {
+      for (const rel of await listFilesRecursive(path.join(from, "models"))) {
+        items.push({ path: path.join("models", rel), bytes: await pathSize(path.join(from, "models", rel)) });
+      }
+    } else {
+      items.push({ path: name, bytes: await pathSize(path.join(from, name)) });
+    }
+  }
+  if (items.length === 0) return null;
+  return { from, to: dest, items, totalBytes: items.reduce((sum, item) => sum + item.bytes, 0) };
+}
+
+/**
+ * Moves whatever `engine` has in the other root into `to`'s root, merging
+ * with anything already there, and rewrites vno-install.json to match.
+ * Returns null when the other root has nothing to move.
+ *
+ * Clashes resolve in favour of what's already at the destination: a binary
+ * there wins (the source's duplicate is deleted, so two binaries can't keep
+ * competing in resolution), a model of the same size counts as the same
+ * model (the source copy is deleted), and a model of a *different* size is
+ * left where it is and reported - one of the two is probably a broken
+ * download, and guessing which would risk deleting the good one. Every move
+ * is independent: a locked or failed file is reported and the rest still
+ * move. Across drives a move is a copy then a delete, so it takes as long as
+ * the copy.
+ */
+export async function relocateInstall(
+  engine: EngineRoot,
+  to: InstallMode,
+  { onLog = () => {} }: { onLog?: (line: string) => void } = {}
+): Promise<RelocationReport | null> {
+  const from = resolveInstallRoot(engine, to === "global" ? "local" : "global");
+  const dest = resolveInstallRoot(engine, to);
+  if (path.resolve(from) === path.resolve(dest) || !(await hasEntries(from))) return null;
+
+  // Taken before anything moves: once the files are gone, neither the root
+  // nor the paths recorded inside it can be expanded any more.
+  const fromAliases = [...new Set([path.resolve(from), await canonicalPath(from)])];
+  const report: RelocationReport = {
+    from, to: dest, moved: [], duplicatesRemoved: [], kept: [], bytes: 0, sourceRemoved: false, fromAliases,
+  };
+  const rawSrcManifest = await readManifest(from);
+  const srcManifest = rawSrcManifest
+    ? await mapStrings(rawSrcManifest, (s) => (path.isAbsolute(s) ? canonicalPath(s) : s))
+    : null;
+  const dstManifest = await readManifest(dest);
+  await fs.ensureDir(dest);
+
+  const move = async (rel: string): Promise<boolean> => {
+    const size = await pathSize(path.join(from, rel));
+    onLog(`Moving ${rel} (${formatSize(size)})...`);
+    try {
+      await fs.move(path.join(from, rel), path.join(dest, rel));
+      report.moved.push(rel);
+      report.bytes += size;
+      return true;
+    } catch (err) {
+      report.kept.push({ path: rel, reason: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
+  };
+
+  // The binary folder moves as one piece: the executable and the libraries
+  // beside it only work together.
+  let binaryMoved = false;
+  let binaryLeftBehind = false;
+  let destBinaryWins = false;
+  const srcBin = path.join(from, "bin");
+  const dstBin = path.join(dest, "bin");
+  if (await hasEntries(srcBin)) {
+    const recorded = dstManifest?.binary?.path;
+    const destHasBinary = (await hasEntries(dstBin)) && (!recorded || (await fs.pathExists(recorded)));
+    if (destHasBinary) {
+      destBinaryWins = true;
+      onLog(`${dest} already has its own binary - removing the duplicate in ${from}.`);
+      try {
+        await fs.remove(srcBin);
+        report.duplicatesRemoved.push("bin");
+      } catch (err) {
+        report.kept.push({ path: "bin", reason: err instanceof Error ? err.message : String(err) });
+        binaryLeftBehind = true;
+      }
+    } else {
+      await fs.remove(dstBin).catch(() => {});
+      binaryMoved = await move("bin");
+      binaryLeftBehind = !binaryMoved;
+    }
+  }
+
+  for (const relInModels of await listFilesRecursive(path.join(from, "models"))) {
+    const rel = path.join("models", relInModels);
+    const srcStat = await fs.stat(path.join(from, rel)).catch(() => null);
+    const dstStat = await fs.stat(path.join(dest, rel)).catch(() => null);
+    if (!srcStat) continue;
+    if (!dstStat) {
+      await move(rel);
+    } else if (dstStat.size === srcStat.size) {
+      await fs.remove(path.join(from, rel));
+      report.duplicatesRemoved.push(rel);
+    } else {
+      report.kept.push({ path: rel, reason: `a different ${relInModels} (${formatSize(dstStat.size)}) is already in ${dest}` });
+    }
+  }
+
+  // Anything else in the root (licences, notes someone left there).
+  for (const name of await fs.readdir(from).catch(() => [] as string[])) {
+    if (name === "bin" || name === "models" || name === "vno-install.json" || OS_CLUTTER.test(name)) continue;
+    if (await fs.pathExists(path.join(dest, name))) report.kept.push({ path: name, reason: `${name} already exists in ${dest}` });
+    else await move(name);
+  }
+
+  // The manifest: the source's record with every path rebased, merged with
+  // the destination's own. Whichever side's binary survived keeps its fields.
+  const rebased = srcManifest ? await mapStrings(srcManifest, (s) => rebasePathFromAny(s, fromAliases, dest) ?? s) : null;
+  // A binary recorded outside both roots (one the user pointed vno at)
+  // never moved, so its record carries over unchanged.
+  if (rebased && (destBinaryWins || binaryLeftBehind)) {
+    delete rebased.binary;
+    delete rebased.accel;
+  }
+  let merged: InstallManifest | null =
+    rebased && dstManifest ? (binaryMoved ? { ...dstManifest, ...rebased } : { ...rebased, ...dstManifest }) : (rebased ?? dstManifest);
+  if (merged) {
+    const models: Record<string, string> = {};
+    for (const [key, value] of Object.entries({ ...rebased?.models, ...dstManifest?.models })) {
+      if (typeof value === "string" && (await fs.pathExists(value))) models[key] = value;
+    }
+    merged = { ...merged, mode: to, models };
+    const description = srcManifest?.description ?? dstManifest?.description ?? engine.manifestDescription;
+    await fs.writeJson(installPaths(dest).manifestPath, { ...merged, description }, { spaces: 2 });
+  }
+
+  // The source keeps its manifest only while it still holds a binary, so a
+  // leftover record can never point resolution back at files that moved.
+  if (!binaryLeftBehind) await fs.remove(installPaths(from).manifestPath).catch(() => {});
+  await pruneEmptyDirs(from);
+  report.sourceRemoved = !(await fs.pathExists(from));
+  if (to === "local") await ensureGitignoreEntry(engine, "local");
+  return report;
 }

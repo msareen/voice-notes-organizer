@@ -55,7 +55,7 @@ Behind an internal mirror, or working offline from a pre-seeded copy? Set
 `VNO_MODEL_BASE` to a base URL and it replaces both sources:
 
 ```bash
-VNO_MODEL_BASE=https://mirror.example.com/whisper vno setup --model small
+VNO_MODEL_BASE=https://mirror.example.com/whisper vno setup --whisper-model small
 ```
 
 vno expects to find `ggml-<name>.bin` directly under that URL — the same layout
@@ -141,12 +141,13 @@ whisper.cpp ships no Vulkan build for any platform, so a non-NVIDIA GPU
 (AMD, Intel) doesn't get hardware acceleration — Windows falls back to a
 BLAS-accelerated CPU build, which is still faster than plain CPU.
 
-By default it installs **locally**, alongside this install of vno, under
-`whisper-cpp/`. Pass `--global` to install once under your home directory
-(`~/.whisper-cpp/` on macOS/Linux, `%LOCALAPPDATA%\whisper-cpp\` on Windows)
-instead — useful if you run vno from more than one place and don't want to
-redownload a multi-gigabyte model set per install. Either way, the layout is
-the same:
+It installs under your home directory: `~/.whisper-cpp/` on macOS/Linux,
+`%LOCALAPPDATA%\whisper-cpp\` on Windows. That keeps the binary and a
+multi-gigabyte model set out of the package manager's folder, so updating or
+reinstalling vno doesn't remove them. `vno setup --local` installs into a
+`whisper-cpp/` folder beside this copy of vno instead. That's meant for working
+on vno from a checkout, and setup prints a warning when you use it. Either way,
+the layout is the same:
 
 ```
 whisper-cpp/
@@ -322,7 +323,8 @@ wherever the speaker changes, and summaries are given the transcript with
 
 Set it up with `vno setup --speakers`, or answer yes when plain `vno setup`
 asks. That's about 80MB: the sherpa-onnx binary, a pyannote segmentation model
-and a speaker-embedding model. Once it's installed, every transcription is
+and a speaker-embedding model. [What's downloaded and where it's
+stored](installation.md#what-gets-downloaded). Once it's installed, every transcription is
 labelled by default. Diarization runs on the CPU alongside the transcription
 and takes about four minutes per hour of audio.
 

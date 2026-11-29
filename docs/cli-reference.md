@@ -448,8 +448,8 @@ resolved path of each — then offers to install whatever is missing.
 ```bash
 vno setup
 vno setup --check         # report only, never offer to install
-vno setup --global        # install whisper.cpp under your home directory instead of beside vno
-vno setup --model small   # fetch just this model instead of the defaults
+vno setup --local         # development only: install beside this vno checkout instead of your home directory
+vno setup --whisper-model small   # fetch just this whisper model instead of the defaults
 vno setup --list-models   # print the model inventory and exit; installs nothing
 vno setup --remove-model  # pick installed models to delete and reclaim the space
 vno setup --whisper       # pick any number of whisper models from a checklist (tiny…large-v3-turbo)
@@ -461,9 +461,9 @@ vno setup --llama --summary-model qwen3.5-2b    # ...and fetch a specific catalo
 | Flag | Effect |
 | --- | --- |
 | `--check` | Print the status and stop. Installs and downloads nothing |
-| `--local` | Install whisper.cpp beside this vno install, without asking |
-| `--global` | Install whisper.cpp under `~/.whisper-cpp` (`%LOCALAPPDATA%\whisper-cpp` on Windows), without asking |
-| `--model <name>` | Fetch just this model instead of the default set (`small` + `turbo`) |
+| `--global` | Install under your home directory without asking, and **move** anything installed in the local folder there first (see [Moving between local and global](#moving-between-local-and-global)). Global is the default anyway: whisper.cpp goes in `~/.whisper-cpp` (`%LOCALAPPDATA%\whisper-cpp` on Windows), speaker labels in `~/.sherpa-onnx`, summarization models in `~/.llama-cpp/models`. See [where it's stored](installation.md#where-its-stored) |
+| `--local` | **Development only.** Move a global install here, and install everything this run installs beside this copy of vno, in `whisper-cpp/`, `sherpa-onnx/` and `llama-cpp/` folders, and print a warning saying so. Under a `bun install -g`, that folder belongs to the package manager, and an update can remove it. Never offered interactively |
+| `--whisper-model <name>` | Fetch just this whisper (transcription) model instead of the default set (`small` + `turbo`). Summarization models use `--summary-model`; speaker-label models come with `--speakers`. The old `--model` spelling still works, with a deprecation notice |
 | `--whisper` | Pick any number of whisper.cpp models to install from a checklist (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`), showing which are already installed |
 | `--list-models` | Print the model inventory (whisper **and** summarization) and exit |
 | `--remove-model [name]` | Delete installed models to reclaim disk space. **Bare**, opens a picker over everything installed; with a name, targets that one. Always confirmed, defaulting to *no* |
@@ -488,8 +488,39 @@ next time you run `vno setup` with llama.cpp still missing. A non-interactive
 run (a pipe, CI) skips the question entirely rather than hanging on it. See
 [Summarization](summarization.md).
 
+### Moving between local and global
+
+`vno setup --global` and `vno setup --local` don't just choose where new
+things go. They first move whatever the *other* folder holds: whisper.cpp,
+summarization models and the speaker-label install, binaries and models
+alike. Then they rewrite every path vno recorded about them. That means each
+`vno-install.json`, and `llamaCliPath` in `~/.vno/config.json` when it
+pointed into the folder that moved.
+
+Before moving, it lists each install with its size and asks **"Move them?"**,
+defaulting to yes since the flag already asked for it. It also tells you when
+the move is to another drive, which makes it a full copy. In a pipe or CI it
+moves without asking.
+
+A **plain `vno setup`** never moves anything by itself. If it finds anything
+in the local folder, which is meant for development only, it lists it with
+sizes and asks whether to move it to the global folder, defaulting to *no*.
+In a pipe or CI it prints `Run vno setup --global to move it` instead.
+
+- **Already there?** A binary already in the destination wins, and the extra
+  copy is deleted. A model already there at the same size is the same model,
+  so the extra copy is deleted too.
+- **A clash** (a model with the same name but a different size) is left
+  where it is and reported. One of the two is probably a broken download, and
+  vno won't guess which one to delete.
+- **Nothing is lost on a failure.** Each file moves separately. A locked file
+  (vno transcribing in another window, say) is reported and the rest still
+  move. Run the command again once it's free.
+- **Across drives** (`D:\` checkout, `C:\` home) a move is a copy and then a
+  delete, so a multi-gigabyte model set takes a while.
+
 If whisper.cpp isn't installed and neither `--local` nor `--global` was
-passed, vno asks: install it locally, install it globally, or **point at one
+passed, vno asks: install it (globally), or **point at one
 you already have** — a path to the binary itself, or to a folder containing
 it (searched for `whisper-cpp`, `whisper-cli` or `whisper-cli.exe`). Pointing
 at an existing install never copies anything; the path is recorded in

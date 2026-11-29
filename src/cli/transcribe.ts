@@ -11,7 +11,10 @@ import {
   isDeviceError,
   lastLine,
   resolveLanguagePlan,
+  resolvePipelinePlan,
+  resultNote,
 } from "../lib/whisper/whisper.ts";
+import type { PipelineOverrides } from "../lib/whisper/whisper.ts";
 import { resolveDecodePlan } from "../lib/whisper/decodeProfile.ts";
 import { resolveModel } from "../lib/whisper/whispercpp.ts";
 import { ensureDependencies } from "./setup.ts";
@@ -21,7 +24,7 @@ import { runVisualize } from "./visualize.ts";
 import { createProgressBar, locationOf } from "./progress.ts";
 import "./searchableCheckbox.ts";
 import type { DecodePlan } from "../lib/whisper/decodeProfile.ts";
-import type { Config, CrossLanguage } from "../types.ts";
+import type { ChunkSettings, Config, CrossLanguage, DiarizeSettings } from "../types.ts";
 
 function transcriptPathFor(audioPath: string): string {
   return audioPath.slice(0, -path.extname(audioPath).length) + ".vtt";
@@ -39,6 +42,10 @@ export interface TranscribeManyOptions {
   crossLanguage?: CrossLanguage | null;
   /** Which decode strategy to run - see lib/whisper/decodeProfile.ts. */
   decode?: DecodePlan | null;
+  /** Splitting at silences - see lib/whisper/whisper.ts:resolvePipelinePlan. */
+  chunking?: ChunkSettings | null;
+  /** Speaker labels - see lib/whisper/whisper.ts:resolvePipelinePlan. */
+  diarize?: DiarizeSettings | null;
   /** Move every progress line to stderr, so stdout stays clean for `-o -`. */
   toStderr?: boolean;
 }
@@ -58,6 +65,8 @@ export async function transcribeMany(
     language = "auto",
     crossLanguage = null,
     decode = null,
+    chunking = null,
+    diarize = null,
     toStderr = false,
   }: TranscribeManyOptions = {}
 ): Promise<number> {
@@ -76,9 +85,10 @@ export async function transcribeMany(
   let done = 0;
   for (const f of files) {
     log(chalk.cyan(`\n[${done + 1}/${files.length}] ${gerund} ${path.basename(f)}...`));
+    const shared = { model, translate, language, crossLanguage, decode, chunking, diarize, onOutput };
     try {
-      await transcribeFile(f, { model, translate, device: current, language, crossLanguage, decode, onOutput });
-      log(chalk.green(`Saved -> ${transcriptPathFor(f)}`));
+      const result = await transcribeFile(f, { ...shared, device: current });
+      log(chalk.green(`Saved -> ${transcriptPathFor(f)}${resultNote(result)}`));
       done++;
       continue;
     } catch (err) {
@@ -97,8 +107,8 @@ export async function transcribeMany(
     }
 
     try {
-      await transcribeFile(f, { model, translate, device: "cpu", language, crossLanguage, decode, onOutput });
-      log(chalk.green(`Saved -> ${transcriptPathFor(f)}`));
+      const result = await transcribeFile(f, { ...shared, device: "cpu" });
+      log(chalk.green(`Saved -> ${transcriptPathFor(f)}${resultNote(result)}`));
       done++;
     } catch (err) {
       log(chalk.red(`Failed to ${verb} ${path.basename(f)}: ${errorMessage(err)}`));
@@ -114,6 +124,8 @@ interface DirectOptions {
   translate: boolean;
   /** `--decode`, a one-run override of the configured mode. */
   decode?: string;
+  /** `--no-chunk` / `--no-diarize` / `--speakers`, for this run only. */
+  pipeline?: PipelineOverrides;
   config: Config;
 }
 
@@ -123,7 +135,7 @@ interface DirectOptions {
  * `config.defaultModel` (or `-m`) and lets `ensureDependencies` handle the
  * "not set up yet" case exactly like every other command does.
  */
-async function runTranscribeDirect({ file, output, model, translate, decode, config }: DirectOptions): Promise<boolean> {
+async function runTranscribeDirect({ file, output, model, translate, decode, pipeline = {}, config }: DirectOptions): Promise<boolean> {
   // `-o -` means "write the transcript to stdout", so the whole run has to
   // keep stdout clean for it. Everything else - our progress lines and
   // whisper.cpp's several KB of timings - moves to stderr for the duration.
@@ -153,6 +165,7 @@ async function runTranscribeDirect({ file, output, model, translate, decode, con
     device,
     toStderr: toStdout,
     decode: resolveDecodePlan(config, decode),
+    ...resolvePipelinePlan(config, pipeline),
     ...resolveLanguagePlan(config),
   });
   if (done === 0) return false;
@@ -229,6 +242,12 @@ export interface RunTranscribeOptions {
   translate?: boolean;
   /** `--decode <mode>`: overrides the configured decode mode for this run only. */
   decode?: string;
+  /** `--no-chunk`: one pass over the whole file, this run only. */
+  noChunk?: boolean;
+  /** `--no-diarize`: no speaker labels, this run only. */
+  noDiarize?: boolean;
+  /** `--speakers <n>`: pin the speaker count, this run only. */
+  speakers?: number | null;
   output?: string;
   open?: boolean;
 }
@@ -244,13 +263,17 @@ export async function runTranscribe({
   filter,
   translate = false,
   decode,
+  noChunk = false,
+  noDiarize = false,
+  speakers = null,
   output,
   open,
 }: RunTranscribeOptions = {}): Promise<boolean | void> {
   const config = await loadConfig();
+  const pipeline: PipelineOverrides = { noChunk, noDiarize, speakers };
 
   if (directFile) {
-    return runTranscribeDirect({ file: String(file), output, model, translate, decode, config });
+    return runTranscribeDirect({ file: String(file), output, model, translate, decode, pipeline, config });
   }
 
   if (!(await fs.pathExists(config.target))) {
@@ -436,6 +459,7 @@ export async function runTranscribe({
     translate,
     device,
     decode: resolveDecodePlan(config, decode),
+    ...resolvePipelinePlan(config, pipeline),
     ...resolveLanguagePlan(config),
   });
 

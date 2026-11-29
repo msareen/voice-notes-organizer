@@ -95,6 +95,7 @@ export function renderPage({ rootLabel, token, theme = "tape" }: PageOptions): s
     <div class="jobstrip-row jobstrip-sub" id="jobstripSub" hidden>
       <span class="jobstrip-status" id="jobStatus"></span>
     </div>
+    <div class="chunkbar" id="jobChunks" hidden></div>
   </div>
   <div class="app">
     <aside class="sidebar">

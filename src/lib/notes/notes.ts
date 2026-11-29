@@ -2,7 +2,7 @@ import fs from "fs-extra";
 import path from "node:path";
 import chalk from "chalk";
 import { findMediaFiles, reporter } from "../import/sync.ts";
-import { parseCues } from "./vtt.ts";
+import { parseCues, cuesToText } from "./vtt.ts";
 import { getDurationSeconds, recordedDate } from "../import/media.ts";
 import { healIfDamaged } from "../import/special-case-handling.ts";
 import { loadNotesCache, saveNotesCache } from "./notesCache.ts";
@@ -119,7 +119,7 @@ export async function readTranscript(audioPath: string): Promise<TranscriptRead>
   const cues = parseCues(raw);
   return {
     cues,
-    text: cues.map((c) => c.text).join("\n"),
+    text: cuesToText(cues),
     hasTranscript: true,
     transcriptExt: transcript.ext,
   };

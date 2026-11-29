@@ -25,8 +25,10 @@ src/
     config.ts  engineInstall.ts  setup.ts  open.ts  protocol.ts
     sessionToken.ts
     whisper/           whisper.ts  whispercpp.ts  decodeProfile.ts  detect-hallucination.ts
+                       chunked.ts  process.ts
+    diarize/           sherpa.ts
     llama/             llama.ts  llamacpp.ts
-    webSources/        interfaces.ts  whisperModels.ts  llamaModels.ts
+    webSources/        interfaces.ts  whisperModels.ts  llamaModels.ts  sherpaModels.ts
     notes/             notes.ts  notesCache.ts  vtt.ts  ledger.ts
     import/            sync.ts  volumes.ts  media.ts
                        special-case-handling.ts
@@ -68,6 +70,9 @@ so anything there is safe to reuse from either side.
 | `lib/import/volumes.ts` | Per-OS removable-volume detection |
 | `lib/import/sync.ts` | Audio file discovery, the flat copy, self-healing old nested imports — reports progress rather than printing it, so the terminal and the page can each render it their own way |
 | `lib/whisper/whisper.ts` | Resolving the installed whisper.cpp binary/model and running a transcription (ffmpeg pre-conversion to WAV, spawning the binary, accel-state helpers, and the adaptive retry ladder) |
+| `lib/whisper/chunked.ts` | Everything in chunked transcription except whisper.cpp itself: the `silencedetect` scan, choosing cut points (`planChunks`), slicing the WAV byte-for-byte, stitching chunk cues back onto one timeline, and assigning speakers to cues by overlap. Mostly pure functions |
+| `lib/whisper/process.ts` | Child-process plumbing shared by the whole pipeline: `TranscriptionCancelled`, `PassTimeout`, `killOnAbort` |
+| `lib/diarize/sherpa.ts` | The optional speaker-label engine: installing sherpa-onnx and its two models (checksum-pinned, `tar` for the `.tar.bz2`), resolving them by directory scan, and running one diarization over a whole recording |
 | `lib/whisper/decodeProfile.ts` | Decode settings → whisper.cpp flags, and the escalation ladder the adaptive mode climbs. `resolveDecodePlan` is the `resolveLanguagePlan` of decoding: one place every caller reads the rule from |
 | `lib/whisper/detect-hallucination.ts` | Whether a transcript looks fabricated, from cue text and timings alone (repeats, uniform timestamps, low lexical diversity, impossible speech rate). No whisper.cpp flags, no confidence scores — see the invariant in AGENTS.md for why not |
 | `lib/whisper/whispercpp.ts` | Installing whisper.cpp itself: `vno-install.json`, per-platform binary acquisition (Homebrew, GitHub release zip, `cmake` source build), model resolution/download/checksum-verified validation |
@@ -179,6 +184,7 @@ outright. See the [UI's security model](ui.md#security-model).
 | `/api/sources/explore` | POST | Open the folder a source's files currently land in (or will, on next sync) — `mapTo` when set, else `target/<sanitized source basename>/`. Used by the source-removal confirmation dialog |
 | `/api/reveal` | POST | Reveal a file, or open a folder |
 | `/api/transcript` | PUT | Save an edited transcript (cues or plain text) |
+| `/api/transcript/speakers` | PUT | Rename speakers across a whole `.vtt` in one write (`{ rel, names: { "Speaker 1": "Manasvi" } }`). Timings and text are untouched |
 | `/api/notes/delete` | POST | Delete a recording and its sidecars |
 | `/api/notes/refresh` | POST | Recheck one note against disk (bypasses the duration cache) |
 | `/api/transcribe` | POST | Start a transcription job |

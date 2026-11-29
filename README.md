@@ -91,11 +91,15 @@ effect on disk immediately.
   they matched on, and stay highlighted in the transcript.
 - **Follow-along transcript** — the current line highlights and scrolls as the
   audio plays. Click any line to jump straight to that moment.
+- **Who said what** — with the optional speaker-label install, the transcript
+  shows a label wherever the speaker changes.
 - **Fix what whisper got wrong** — an in-page editor with one box per line.
   Your edits never disturb the timings.
 - **Full toolbar** — import, transcribe, cleanup, explore and settings, all
   without leaving the page. Long jobs show a progress bar and stream
-  whisper.cpp's live output into a log panel.
+  whisper.cpp's live output into a log panel. A long recording also gets a
+  bar with one segment per chunk, so you can see which pieces are done,
+  retrying or failed.
 - **Optional Summary tab** — turn a transcript into a short summary with a
   local llama.cpp model, right next to the transcript. Off by default until
   you set it up, and can be hidden again from Settings without losing any
@@ -144,7 +148,7 @@ whisper.cpp by hand instead of letting `vno setup` do it:
 | `vno explore [file]` | `vno open` | Open the target folder in Explorer / Finder, or reveal one recording |
 | `vno setting` | `vno settings` | Interactive wizard for the common settings |
 | `vno status` | — | Is vno ready to transcribe? Reports only; exits 0/1 so scripts can gate on it |
-| `vno setup` | `vno doctor` | Check ffmpeg + whisper.cpp, offer to install what's missing |
+| `vno setup` | `vno doctor` | Check ffmpeg + whisper.cpp, offer to install what's missing (plus optional speaker labels) |
 | `vno config` | — | Print the path to the config file |
 
 A few things worth knowing up front:
@@ -190,6 +194,29 @@ A few things worth knowing up front:
   Settings → **Transcription quality** switches the default between the three,
   and `manual` exposes the individual whisper.cpp knobs for pinning down which
   one your machine needs.
+- **Long recordings are transcribed in chunks.** vno finds the pauses, cuts
+  the recording into pieces of at most two minutes, and transcribes them one
+  at a time. Each piece gets its own time limit, retries and loop check, so a
+  stuck or hallucinating stretch costs two minutes instead of the whole hour.
+  The pieces are joined back into one `.vtt`, and the temporary files are
+  deleted. If a piece fails every retry, the transcript keeps a clear
+  placeholder for that stretch rather than losing everything else. Progress
+  is reported per chunk in the terminal and in the app.
+
+  ```bash
+  vno t meeting.m4a --no-chunk      # one pass over the whole file, to compare against
+  ```
+- **Speaker labels (optional).** `vno setup --speakers` adds
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization
+  (about 80MB). From then on, every transcript with more than one voice is
+  tagged `Speaker 1`, `Speaker 2`… using WebVTT's standard `<v>` voice tags,
+  and summaries know who said what. It runs locally on the CPU, alongside
+  the transcription.
+
+  ```bash
+  vno t interview.mp3 --speakers 2  # when you know the count - better labels
+  vno t memo.m4a --no-diarize       # skip labelling for one run
+  ```
 - **Video recordings are first-class.** Import, transcribe, cleanup and the UI
   all recognize `.mp4`, `.m4v`, `.mov`, `.mkv`, `.webm` and `.avi` alongside
   audio. The playback deck shows the video itself above the same transport and

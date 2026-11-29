@@ -8,6 +8,8 @@ import { ledgerSummary, clearLedger } from "../lib/notes/ledger.ts";
 import { checkDependencies } from "../lib/setup.ts";
 import { accelState, crossLanguageState } from "../lib/whisper/whisper.ts";
 import { decodeState, decodeArgs, neutralKnobs } from "../lib/whisper/decodeProfile.ts";
+import { chunkingState, diarizeState } from "../lib/whisper/whisper.ts";
+import { resolveDiarizer } from "../lib/diarize/sherpa.ts";
 import { WHISPER_LANGUAGES, languageLabel } from "../lib/shared/languages.ts";
 import { resolveModel, resolveVadModel } from "../lib/whisper/whispercpp.ts";
 import { listModels as listLlamaModels } from "../lib/llama/llamacpp.ts";
@@ -47,6 +49,136 @@ function crossLanguageLabel(config: Config): string {
 }
 
 const onOffLabel = (value: boolean) => (value ? chalk.green("on") : chalk.red("off"));
+
+/** One-line summary of the chunking block for the main menu. */
+function chunkingLabel(config: Config): string {
+  const { enabled, targetSec } = chunkingState(config);
+  return enabled ? `on, up to ${targetSec}s` : "off - one pass";
+}
+
+/** One-line summary of the speaker-label block for the main menu. */
+function speakersLabel(config: Config, installed: boolean): string {
+  const { enabled, numSpeakers } = diarizeState(config);
+  if (!installed) return "not installed - `vno setup --speakers`";
+  if (!enabled) return "off";
+  return numSpeakers ? `on, ${numSpeakers} speakers` : "on, auto-detect count";
+}
+
+/**
+ * Splitting at silences. Two settings only - on/off and the longest chunk -
+ * since the cut points themselves are found per recording.
+ */
+async function manageChunking(config: Config): Promise<void> {
+  while (true) {
+    const current = chunkingState(config);
+    const answer = await prompt([
+      {
+        type: "list",
+        name: "action",
+        message: "Splitting recordings into chunks (Esc to go back)",
+        choices: [
+          { name: `Split at silences  ${chalk.dim(`[${onOffLabel(current.enabled)}]`)}`, value: "enabled" },
+          { name: `Longest chunk      ${chalk.dim(`[${current.targetSec}s]`)}`, value: "target" },
+          new inquirer.Separator(),
+          { name: "Back", value: "back" },
+        ],
+      },
+    ]);
+    if (answer === CANCELLED || answer.action === "back") return;
+
+    if (answer.action === "enabled") {
+      const res = await prompt([
+        {
+          type: "list",
+          name: "value",
+          message: "Transcribe in chunks?",
+          default: current.enabled,
+          choices: [
+            { name: `On  ${chalk.dim("- cut at pauses, each piece gets its own timeout, retries and loop check")}`, value: true },
+            { name: `Off  ${chalk.dim("- one pass over the whole file, the way vno worked before")}`, value: false },
+          ],
+        },
+      ]);
+      if (res !== CANCELLED) {
+        config.chunking = { ...current, enabled: res.value };
+        await saveConfig(config);
+      }
+    } else {
+      const res = await prompt([
+        {
+          type: "input",
+          name: "value",
+          message: "Longest chunk, in seconds (30-600)",
+          default: String(current.targetSec),
+        },
+      ]);
+      if (res !== CANCELLED) {
+        config.chunking = chunkingState({ chunking: { ...current, targetSec: Number(res.value) } });
+        await saveConfig(config);
+        console.log(chalk.dim(`Chunks are now up to ${config.chunking.targetSec}s.`));
+      }
+    }
+  }
+}
+
+/** Speaker labels: on/off, a known speaker count, and the clustering threshold. */
+async function manageSpeakers(config: Config): Promise<void> {
+  if (!(await resolveDiarizer())) {
+    console.log(chalk.yellow("Speaker labels need sherpa-onnx, which isn't installed. Run `vno setup --speakers` to add it."));
+    return;
+  }
+  while (true) {
+    const current = diarizeState(config);
+    const answer = await prompt([
+      {
+        type: "list",
+        name: "action",
+        message: "Speaker labels (Esc to go back)",
+        choices: [
+          { name: `Label speakers     ${chalk.dim(`[${onOffLabel(current.enabled)}]`)}`, value: "enabled" },
+          { name: `Number of speakers ${chalk.dim(`[${current.numSpeakers ?? "auto"}]`)}`, value: "count" },
+          { name: `Sensitivity        ${chalk.dim(`[${current.threshold}]`)}`, value: "threshold" },
+          new inquirer.Separator(),
+          { name: "Back", value: "back" },
+        ],
+      },
+    ]);
+    if (answer === CANCELLED || answer.action === "back") return;
+
+    if (answer.action === "enabled") {
+      config.diarize = { ...current, enabled: !current.enabled };
+      await saveConfig(config);
+    } else if (answer.action === "count") {
+      const res = await prompt([
+        {
+          type: "input",
+          name: "value",
+          message: "How many people usually speak? (blank = work it out per recording)",
+          default: current.numSpeakers ? String(current.numSpeakers) : "",
+        },
+      ]);
+      if (res !== CANCELLED) {
+        const raw = String(res.value).trim();
+        config.diarize = diarizeState({ diarize: { ...current, numSpeakers: raw ? Number(raw) : null } });
+        await saveConfig(config);
+        console.log(chalk.dim("`vno t <file> --speakers <n>` sets it for a single run instead."));
+      }
+    } else {
+      const res = await prompt([
+        {
+          type: "input",
+          name: "value",
+          message: "Clustering threshold - higher merges voices (fewer speakers), lower splits them (more)",
+          default: String(current.threshold),
+        },
+      ]);
+      if (res !== CANCELLED) {
+        config.diarize = diarizeState({ diarize: { ...current, threshold: Number(res.value) } });
+        await saveConfig(config);
+      }
+    }
+  }
+}
 
 /** One-line summary of the decode block for the main menu. */
 function decodeLabel(config: Config): string {
@@ -673,6 +805,7 @@ export async function runSettings(): Promise<void> {
     // about it here beyond the "Check ffmpeg + whisper" entry's own scope,
     // which deliberately doesn't cover llama.cpp (see cli/setup.ts:REQUIRED).
     const llamaModels = (await listLlamaModels()).filter((m) => m.valid);
+    const diarizerInstalled = Boolean(await resolveDiarizer());
 
     const answer = await prompt([
       {
@@ -686,6 +819,8 @@ export async function runSettings(): Promise<void> {
           { name: `Transcription language  ${chalk.dim(`[${config.transcribeLanguage || "auto"}]`)}`, value: "language" },
           { name: `Cross-language detection  ${chalk.dim("[")}${crossLanguageLabel(config)}${chalk.dim("]")}`, value: "crossLanguage" },
           { name: `Transcription quality   ${chalk.dim("[")}${decodeLabel(config)}${chalk.dim("]")}`, value: "decode" },
+          { name: `Split into chunks       ${chalk.dim("[")}${chunkingLabel(config)}${chalk.dim("]")}`, value: "chunking" },
+          { name: `Speaker labels          ${chalk.dim("[")}${speakersLabel(config, diarizerInstalled)}${chalk.dim("]")}`, value: "speakers" },
           { name: `GPU acceleration        ${chalk.dim("[")}${gpuLabel(config)}${chalk.dim("]")}`, value: "gpu" },
           ...(llamaModels.length > 0
             ? [{ name: `Summarization model     ${chalk.dim(`[${config.summaryModel || "none"}]`)}`, value: "summaryModel" }]
@@ -928,6 +1063,10 @@ export async function runSettings(): Promise<void> {
       await manageCrossLanguage(config);
     } else if (answer.action === "decode") {
       await manageDecode(config);
+    } else if (answer.action === "chunking") {
+      await manageChunking(config);
+    } else if (answer.action === "speakers") {
+      await manageSpeakers(config);
     } else if (answer.action === "sources") {
       await manageSources(config);
     } else if (answer.action === "resetLedger") {

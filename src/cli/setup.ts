@@ -47,6 +47,7 @@ import {
 } from "../lib/llama/llamacpp.ts";
 import { accelState } from "../lib/whisper/whisper.ts";
 import { llamaAccelState } from "../lib/llama/llama.ts";
+import { diarizerStatus, installDiarizer } from "../lib/diarize/sherpa.ts";
 import { loadConfig, saveConfig } from "../lib/config.ts";
 import { protocolStatus, registerProtocol } from "../lib/protocol.ts";
 import { prompt, CANCELLED, Separator } from "./prompt.ts";
@@ -681,6 +682,8 @@ export interface VnoStatus {
     protocol: { registered: boolean; upToDate: boolean } | null;
     /** Never affects `ready` - summarization is entirely optional. */
     summarization: { installed: boolean; models: string[] };
+    /** Never affects `ready` either - speaker labels are optional. */
+    speakers: { installed: boolean };
   };
 }
 
@@ -750,6 +753,7 @@ export async function collectStatus(): Promise<VnoStatus> {
       },
       protocol: protocol ? { registered: protocol.registered, upToDate: protocol.upToDate } : null,
       summarization: { installed: llamaInstalled, models: llamaModels },
+      speakers: { installed: (await diarizerStatus()).installed },
     },
   };
 }
@@ -778,6 +782,7 @@ export async function runStatus({ json = false }: { json?: boolean } = {}): Prom
   const statusConfig = await loadConfig();
   reportAccel(statusConfig);
   await reportSummarization(statusConfig);
+  await reportSpeakers();
   const protocol = os.platform() === "win32" ? await protocolStatus() : null;
   if (protocol) reportProtocol(protocol);
 
@@ -815,6 +820,8 @@ export interface SetupOptions {
   llama?: boolean;
   /** `vno setup --summary-model <name>` - fetch one summarization model non-interactively, skipping the wizard. */
   summaryModel?: string | null;
+  /** `vno setup --speakers` - install sherpa-onnx for speaker labels without asking first. */
+  speakers?: boolean;
 }
 
 /**
@@ -839,6 +846,7 @@ export async function runSetup({
   whisper = false,
   llama = false,
   summaryModel = null,
+  speakers = false,
   removeModel: removeModelTarget = null,
 }: SetupOptions = {}): Promise<void> {
   console.log(chalk.bold(`vno setup — ${os.platform()} ${os.arch()}\n`));
@@ -866,6 +874,7 @@ export async function runSetup({
   const config = await loadConfig();
   reportAccel(config);
   await reportSummarization(config);
+  await reportSpeakers();
 
   // Windows only for now - see lib/protocol.ts for why macOS/Linux aren't here yet.
   const protocol = os.platform() === "win32" ? await protocolStatus() : null;
@@ -916,6 +925,82 @@ export async function runSetup({
   } else {
     await offerLlamaSetup();
   }
+
+  // Same shape as llama.cpp: optional, never gating `ok`, offered once on a
+  // plain run and installed without the question on `--speakers`. Lands in
+  // the same root whisper.cpp did, so a "global" machine stays global.
+  const whisperBinary = await resolveBinary({});
+  const speakerMode = mode || (whisperBinary?.root ? modeForRoot(whisperBinary.root) : "local");
+  await offerSpeakerSetup(speakerMode, speakers);
+}
+
+/**
+ * The optional sherpa-onnx install that gives transcripts speaker labels.
+ * Asked once on a plain `vno setup` (defaulting to no, like every install
+ * offer here); `--speakers` skips the question. Already installed, or no
+ * terminal to ask in, and it's silent - the status line above already said
+ * where things stand.
+ */
+async function offerSpeakerSetup(mode: InstallMode, force: boolean): Promise<void> {
+  const status = await diarizerStatus();
+  if (status.installed) {
+    if (force) console.log(chalk.dim("\nSpeaker labels are already set up."));
+    return;
+  }
+  if (!status.supported) {
+    if (force) console.log(chalk.yellow(`\nsherpa-onnx has no prebuilt binary for ${os.platform()}-${os.arch()}, so speaker labels aren't available here.`));
+    return;
+  }
+  if (!force) {
+    if (!process.stdin.isTTY) return;
+    const answer = await prompt([
+      {
+        type: "list",
+        name: "choice",
+        message: "Set up speaker labels (who said what) for transcripts? ~80MB download",
+        choices: [
+          { name: "Yes, set it up now", value: true },
+          { name: "Not now", value: false },
+        ],
+        default: false,
+      },
+    ]);
+    if (answer === CANCELLED || !answer.choice) return;
+  }
+
+  console.log(chalk.dim("\nInstalling sherpa-onnx for speaker labels..."));
+  try {
+    const installed = await installDiarizer({
+      mode,
+      onLog: (line) => console.log(chalk.dim(`  ${line}`)),
+      onProgress: progressPrinter(),
+    });
+    console.log(chalk.green(`Speaker labels are ready: ${installed.binary}`));
+    console.log(chalk.dim("Every transcription labels speakers from now on - `vno setting` or `vno t --no-diarize` to turn it off."));
+  } catch (err) {
+    console.log(chalk.red(`\nSpeaker-label install failed: ${errorMessage(err)}`));
+    console.log(chalk.dim("Transcription works exactly as before without it. Run `vno setup --speakers` to try again."));
+  }
+}
+
+/** Status line for the optional speaker-label engine - informational, never red. */
+async function reportSpeakers(): Promise<void> {
+  const status = await diarizerStatus();
+  const label = "speakers".padEnd(STATUS_LABEL_WIDTH);
+  if (status.installed) {
+    console.log(`  ${chalk.green("✓")} ${label} ${chalk.dim(status.binary)}`);
+    return;
+  }
+  if (!status.supported) {
+    console.log(`  ${chalk.dim("·")} ${label} ${chalk.dim(`no sherpa-onnx build for ${os.platform()}-${os.arch()}`)}`);
+    return;
+  }
+  const partial = status.binary || status.segmentationModel || status.embeddingModel;
+  console.log(
+    `  ${chalk.dim("?")} ${label} ${chalk.dim(
+      partial ? "sherpa-onnx is partly installed — run `vno setup --speakers` to finish" : "optional, labels who spoke — run `vno setup --speakers`"
+    )}`
+  );
 }
 
 /**

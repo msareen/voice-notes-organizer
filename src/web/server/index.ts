@@ -186,6 +186,7 @@ export async function startServer({
 
       "/api/reveal": { POST: withAuth((req, body) => notesRoutes.reveal(body)) },
       "/api/transcript": { PUT: withAuth((req, body) => notesRoutes.saveTranscript(body)) },
+      "/api/transcript/speakers": { PUT: withAuth((req, body) => notesRoutes.renameSpeakers(body)) },
       "/api/notes/delete": { POST: withAuth((req, body) => notesRoutes.deleteNote(body)) },
       "/api/notes/refresh": { POST: withAuth((req, body) => notesRoutes.refresh(body)) },
 

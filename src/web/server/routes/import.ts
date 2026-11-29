@@ -8,7 +8,7 @@ import { syncVolume, MEDIA_EXTENSIONS, resolveFlatDest } from "../../../lib/impo
 import { refreshNote } from "../../../lib/notes/notes.ts";
 import { loadDeletionMatcher } from "../../../lib/notes/ledger.ts";
 import { createWhisperRunner } from "./transcribe.ts";
-import { TranscriptionCancelled } from "../../../lib/whisper/whisper.ts";
+import { resultNote, TranscriptionCancelled } from "../../../lib/whisper/whisper.ts";
 import type { ServerContext } from "../context.ts";
 import type { KnownMount, ProgressReport, SyncSource } from "../../../types.ts";
 
@@ -254,8 +254,8 @@ export function createImportRoutes(ctx: ServerContext) {
             ctx.jobProgress(picked.length + t, `Translating ${path.basename(file)} (${t + 1}/${imported.length})`);
             ctx.jobLog(`[${t + 1}/${imported.length}] Translating ${rel}`);
             try {
-              await runWhisper(file);
-              ctx.jobLog(`Saved ${rel.replace(/\.[^.]+$/, ".vtt")}`);
+              const result = await runWhisper(file);
+              ctx.jobLog(`Saved ${rel.replace(/\.[^.]+$/, ".vtt")}${resultNote(result)}`);
             } catch (err) {
               if (err instanceof TranscriptionCancelled) {
                 ctx.jobLog(`Cancelled while translating ${rel}.`);

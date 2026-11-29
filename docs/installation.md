@@ -77,6 +77,20 @@ where things land, and how the GPU backend is chosen.
 [Installing whisper.cpp](transcription.md#installing-whispercpp) covers the
 per-platform detail.
 
+## Optional: speaker labels
+
+`vno setup --speakers` (or answering yes when plain `vno setup` asks) installs
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)'s speaker diarization
+next to whisper.cpp, in the same local or global location. It downloads a
+prebuilt CPU binary (Windows x64/arm64, macOS, Linux x64/arm64) and two small
+models, about 80MB in total, and checks each download against a pinned
+SHA-256. Unpacking uses the system `tar`, which ships with Windows 10+,
+macOS and Linux.
+
+Without it, transcription works exactly the same, just without `Speaker N`
+labels. To remove it, delete the `sherpa-onnx` folder. See [Speaker
+labels](transcription.md#speaker-labels).
+
 ## Installing the dependencies yourself
 
 Prefer to skip `vno setup` and do it by hand:

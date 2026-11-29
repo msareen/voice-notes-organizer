@@ -111,6 +111,20 @@ function defaultConfig(): Config {
         suppressNst: false,
       },
     },
+    // Splits every recording at its silences into pieces of at most
+    // `targetSec` and transcribes them one by one, each with its own timeout,
+    // retries and loop check, then stitches the result back into one .vtt.
+    // whisper loops worst on long files, and in one pass a loop at minute 40
+    // meant re-decoding the whole hour; chunked, only that piece is redone.
+    // `enabled: false` (or `vno t --no-chunk`) is the single-pass behaviour
+    // from before, kept for A/B comparison. See lib/whisper/chunked.ts.
+    chunking: { enabled: true, targetSec: 120 },
+    // Speaker labels ("Speaker 1", "Speaker 2"...) via sherpa-onnx, which is
+    // an optional install (`vno setup`). With it missing this does nothing at
+    // all. `numSpeakers` pins the count when you know it (null = let
+    // clustering decide); `threshold` tunes that decision - larger merges
+    // more voices together, so fewer speakers. See lib/diarize/sherpa.ts.
+    diarize: { enabled: true, numSpeakers: null, threshold: 0.7 },
     // Whether recordings deleted through vno (the UI's delete/cleanup, and
     // `vno cleanup`) are remembered in ~/.vno/deleted.json so a later import
     // doesn't copy them back off a device that still has them. Turning this
@@ -200,6 +214,8 @@ export async function loadConfig(): Promise<Config> {
         ...data.decode,
         manual: { ...defaults.decode.manual, ...data.decode?.manual },
       },
+      chunking: { ...defaults.chunking, ...data.chunking },
+      diarize: { ...defaults.diarize, ...data.diarize },
     };
     delete merged.gpu;
     return merged;

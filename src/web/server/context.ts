@@ -4,7 +4,8 @@ import fs from "fs-extra";
 import chalk from "chalk";
 import { saveConfig, configFilePath } from "../../lib/config.ts";
 import { buildNotes, TRANSCRIPT_EXTS, SUMMARY_EXT } from "../../lib/notes/notes.ts";
-import { accelState, resolveAccel, crossLanguageState } from "../../lib/whisper/whisper.ts";
+import { accelState, resolveAccel, crossLanguageState, chunkingState, diarizeState } from "../../lib/whisper/whisper.ts";
+import { resolveDiarizer } from "../../lib/diarize/sherpa.ts";
 import { decodeState } from "../../lib/whisper/decodeProfile.ts";
 import { STATUS_PREFIX } from "../../lib/whisper/whisper.ts";
 import { resolveModel } from "../../lib/whisper/whispercpp.ts";
@@ -16,6 +17,7 @@ import { MEDIA_EXTENSIONS } from "../../lib/import/sync.ts";
 import { THEMES, themeOf } from "../../lib/shared/themes.ts";
 import { MODELS, LANGUAGES } from "./constants.ts";
 import type {
+  ChunkProgress,
   Config,
   Job,
   Note,
@@ -59,6 +61,8 @@ export interface ServerContext {
   startJob(kind: string, title: string, total: number): Job;
   jobLog(line: string): void;
   jobProgress(done: number, title?: string): void;
+  /** Records one chunk's state for the job strip's segmented bar. */
+  jobChunk(progress: ChunkProgress): void;
   endJob(error?: unknown): Promise<void>;
   /** Returns a 409 Response when a job is already running, null otherwise. */
   guardJob(): Response | null;
@@ -206,6 +210,8 @@ export async function createContext({
         // helper the transcribe path uses - so the dialog and the job can't
         // disagree about what an older config means.
         decode: decodeState(currentConfig),
+        chunking: chunkingState(currentConfig),
+        diarize: diarizeState(currentConfig),
         openWhenDone: currentConfig.openWhenDone !== false,
         rememberDeletions: currentConfig.rememberDeletions !== false,
         theme: themeOf(currentConfig),
@@ -229,6 +235,8 @@ export async function createContext({
       themes: THEMES,
       ffmpeg: deps.ffmpeg,
       whisper: deps.whisper,
+      // A directory scan, like the other two - no process is run.
+      diarization: (await resolveDiarizer()) !== null,
       summarization: await summarizationStatus(),
       job,
     };
@@ -237,7 +245,7 @@ export async function createContext({
   /* --------------------------------- jobs -------------------------------- */
 
   function startJob(kind: string, title: string, total: number): Job {
-    job = { id: crypto.randomUUID(), kind, title, total, done: 0, running: true, error: null, lines: [], status: null };
+    job = { id: crypto.randomUUID(), kind, title, total, done: 0, running: true, error: null, lines: [], status: null, chunks: null };
     jobController = new AbortController();
     broadcast("job", job);
     return job;
@@ -256,8 +264,24 @@ export async function createContext({
 
   function jobProgress(done: number, title?: string): void {
     if (!job) return;
+    // A file finished: its chunks belong to it, not to the next file, and
+    // the page adds their progress on top of `done`.
+    if (done !== job.done) job.chunks = null;
     job.done = done;
     if (title) job.title = title;
+    broadcast("job", job);
+  }
+
+  function jobChunk(progress: ChunkProgress): void {
+    if (!job) return;
+    // Chunk 0 announcing itself pending is the start of a new file, so the
+    // previous file's bar is replaced rather than appended to.
+    if (!job.chunks || job.chunks.length !== progress.total || (progress.index === 0 && progress.state === "pending")) {
+      // Sized up front: growing it one index at a time would look like a
+      // length mismatch on every arrival and keep resetting it.
+      job.chunks = new Array<ChunkProgress>(progress.total);
+    }
+    job.chunks[progress.index] = progress;
     broadcast("job", job);
   }
 
@@ -367,6 +391,7 @@ export async function createContext({
     startJob,
     jobLog,
     jobProgress,
+    jobChunk,
     endJob,
     guardJob,
     jobSignal,

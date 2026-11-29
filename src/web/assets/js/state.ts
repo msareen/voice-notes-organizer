@@ -22,6 +22,8 @@ export interface AppState {
   THEMES: readonly Theme[];
   WHISPER: boolean;
   FFMPEG: boolean;
+  /** Whether sherpa-onnx is installed, so transcripts get speaker labels. */
+  DIARIZATION: boolean;
   /** Optional feature - see lib/llama/llama.ts. null until the first /api/state lands. */
   SUMMARIZATION: { available: boolean; models: string[]; defaultPrompt: string } | null;
   selectedRel: string | null;
@@ -43,6 +45,7 @@ export const state: AppState = {
   THEMES: [],
   WHISPER: true,
   FFMPEG: true,
+  DIARIZATION: false,
   SUMMARIZATION: null,
   selectedRel: null,
   // Current filter-box term, normalised + lowercased (see js/search.ts). Shared

@@ -22,7 +22,27 @@ interface TranscriptBody {
   text?: unknown;
 }
 
-/** POST /api/reveal, PUT /api/transcript, POST /api/notes/refresh, POST /api/notes/delete. */
+/** Speaker renames for one transcript: current label -> new name. */
+interface SpeakersBody {
+  rel: string;
+  names?: unknown;
+}
+
+/** Longest name accepted; it's a label above a line, not a biography. */
+const MAX_SPEAKER_NAME = 60;
+
+/**
+ * A usable speaker name, or null to leave that speaker as it was. `<` and
+ * `>` are dropped because the name lands inside a WebVTT `<v ...>` tag, where
+ * either would end the tag early.
+ */
+function cleanSpeakerName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_SPEAKER_NAME);
+  return name || null;
+}
+
+/** POST /api/reveal, PUT /api/transcript, PUT /api/transcript/speakers, POST /api/notes/refresh, POST /api/notes/delete. */
 export function createNotesRoutes(ctx: ServerContext) {
   function reveal(body: RevealBody): Response {
     const rel = body.rel;
@@ -74,6 +94,42 @@ export function createNotesRoutes(ctx: ServerContext) {
   }
 
   /**
+   * Renames speakers across a whole transcript in one write - "Speaker 1"
+   * becomes "Priya" on every line at once, rather than line by line in the
+   * editor. Like the text editor, it re-reads the cues off disk and changes
+   * only the speaker field, so timings and wording are untouched. A blank or
+   * missing new name leaves that speaker as it was, and giving two speakers
+   * the same name merges them - the fix for a voice diarization split in two.
+   */
+  async function renameSpeakers(body: SpeakersBody): Promise<Response> {
+    const note = ctx.noteFor(body.rel);
+    if (!note) return ctx.sendJson(404, { error: "Unknown note" });
+    const audio = ctx.resolveInside(body.rel);
+    if (!audio) return ctx.sendJson(400, { error: "Path outside the target folder" });
+    const existing = await findTranscript(audio);
+    if (!existing || existing.ext !== ".vtt") {
+      return ctx.sendJson(409, { error: "Only a timed (.vtt) transcript has speakers to rename" });
+    }
+
+    const raw = body.names && typeof body.names === "object" ? (body.names as Record<string, unknown>) : {};
+    const renames = new Map<string, string>();
+    for (const [from, to] of Object.entries(raw)) {
+      const name = cleanSpeakerName(to);
+      if (name && name !== from) renames.set(from, name);
+    }
+
+    const cues = parseCues(await fs.readFile(existing.path, "utf8"));
+    if (renames.size) {
+      const renamed = cues.map((cue) => (cue.speaker && renames.has(cue.speaker) ? { ...cue, speaker: renames.get(cue.speaker)! } : cue));
+      await fs.writeFile(existing.path, serializeCues(renamed), "utf8");
+      ctx.log(`Speakers renamed from the browser: ${body.rel}`);
+    }
+
+    Object.assign(note, await readTranscript(audio));
+    return ctx.sendJson(200, { note, renamed: renames.size });
+  }
+
+  /**
    * The startup scan trusts a cached duration keyed by size+mtime (fast on a
    * big library - see lib/notes/notes.ts:buildNotes), which can go stale if a file
    * was replaced without vno noticing. Selecting a note in the browser calls
@@ -101,5 +157,5 @@ export function createNotesRoutes(ctx: ServerContext) {
     return ctx.sendJson(200, { removed });
   }
 
-  return { reveal, saveTranscript, refresh, deleteNote };
+  return { reveal, saveTranscript, renameSpeakers, refresh, deleteNote };
 }

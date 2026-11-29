@@ -121,6 +121,9 @@ picker.
 | `-s, --filter <text>` | Pre-seed the picker's live filter |
 | `--translate` | Produce an English translation (whisper.cpp's translate task) instead of a verbatim transcript |
 | `--decode <mode>` | `auto`, `adaptive` or `manual` for this run only, overriding [`decode.mode`](configuration.md#decode). `--decode auto` is vno's plain one-pass behaviour, so it's the control to compare a bad transcript against |
+| `--no-chunk` | One pass over the whole file instead of ~2 minute chunks split at silences, for this run only. The A/B control for [chunking](transcription.md#long-recordings-chunks-timeouts-and-retries) |
+| `--no-diarize` | No speaker labels for this run, even with sherpa-onnx installed |
+| `--speakers <n>` | How many people speak, for this run. Gives better labels than letting the count be guessed |
 | `-o, --output <path>` | Write the transcript to this path instead of next to the source file, or `-` for stdout. Only meaningful with a direct `[file]` argument (see below) |
 | `--no-open` | Don't launch the browser UI when the run finishes |
 
@@ -451,6 +454,7 @@ vno setup --list-models   # print the model inventory and exit; installs nothing
 vno setup --remove-model  # pick installed models to delete and reclaim the space
 vno setup --whisper       # pick any number of whisper models from a checklist (tiny…large-v3-turbo)
 vno setup --llama         # optional: install llama.cpp (brew/winget), then pick model(s) from a curated checklist
+vno setup --speakers      # optional: install sherpa-onnx for speaker labels (plain `vno setup` asks first)
 vno setup --llama --summary-model qwen3.5-2b    # ...and fetch a specific catalog model, no prompts
 ```
 

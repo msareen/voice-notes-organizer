@@ -21,8 +21,10 @@ ffmpeg/ffprobe: just a `PATH` scan.
 
 **2. If it's missing, ask where to put it.**
 Unless a mode was forced with `--local`/`--global`, the user is asked:
-install it *locally* (beside this install of vno), *globally* (under the
-user's home directory), or *"I already have it — here's the path"*.
+install it (*globally*, under the user's home directory), or *"I already
+have it — here's the path"*. A *local* install (beside this install of vno)
+is never offered. It's only for vno development, through `vno setup --local`,
+which prints a warning first.
 
 **3. Install (or register) the binary.**
 For a fresh install, vno figures out the right build for the platform (GPU
@@ -49,7 +51,7 @@ Python path's runtime CUDA probe.
 **6. Make sure the default models are present.**
 vno takes an inventory of what model files actually exist on disk right now
 (both folders, plus a couple of platform extras), and for anything from the
-default set (`small`, `turbo`, or whichever single model `--model` asked for,
+default set (`small`, `turbo`, or whichever single model `--whisper-model` asked for,
 or a checklist of any of them with `--whisper`) that isn't already there,
 downloads it straight into the *active* folder's `models/` — checksum-verified
 against the catalog entry's SHA-256 once, right after the download finishes.
@@ -70,12 +72,13 @@ whisper.cpp isn't installed to one place — vno always has **two candidate
 folders** in mind, and both are fixed, computable paths (not something typed
 in or configured):
 
-- **local** — right beside this particular install of vno itself. If you
-  installed vno globally with Bun, this is inside that install's own
-  directory; if you're running from a dev checkout, it's inside the
-  checkout.
-- **global** — under your home directory: `~/.whisper-cpp` on macOS/Linux,
-  `%LOCALAPPDATA%\whisper-cpp` on Windows.
+- **global** *(the default)* — under your home directory: `~/.whisper-cpp`
+  on macOS/Linux, `%LOCALAPPDATA%\whisper-cpp` on Windows.
+- **local** *(`--local` only, for development)* — right beside this
+  particular install of vno itself. From a dev checkout it's inside the
+  checkout. Under a `bun install -g` it would be inside the package
+  manager's own directory, which an update can replace, so it isn't meant
+  for that.
 
 Each of those two folders, if it's ever been used, has the same three things
 inside it:
@@ -102,6 +105,11 @@ both have something (say, you did a local install months ago, then later ran
 each folder's own record carries — so a fresh global install correctly wins
 over a stale leftover local one, rather than some fixed order always
 checking local first.
+
+To get back to a single install, run `vno setup --global` (or `--local`). It
+moves the other folder's binary and models into the chosen one and rewrites
+the paths recorded in both `vno-install.json` files. See [Moving between local
+and global](cli-reference.md#moving-between-local-and-global).
 
 When vno reports "you're using the local install" it isn't recalling a
 choice — it's comparing the path it just found the binary at against the two
@@ -221,8 +229,8 @@ stale" logic to reason about.
 `lib/engineInstall.ts` (the same generic helpers whisper.cpp uses) are
 reused here too, but **only for the `models/` folder** — "local" and
 "global" mean "which folder do my `.gguf` files live in", nothing about the
-binary. `vno setup --llama` asks that question once, creates the folder, and
-offers a checkbox picker over `lib/webSources/llamaModels.ts`'s curated,
+binary. `vno setup --llama` uses the global folder (the local one only with
+`--local`, for development), creates it, and offers a checkbox picker over `lib/webSources/llamaModels.ts`'s curated,
 tiered catalog (repo, filename, approximate size, and — for every entry that
 has one — a SHA-256). Picking one downloads it into that folder the same way
 `downloadModel` works for whisper (mirror fallback, resumable via `.part` +

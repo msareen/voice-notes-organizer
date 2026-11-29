@@ -26,6 +26,8 @@ import {
   isManagedModel,
   removeModel,
   DEFAULT_MODELS,
+  relocate as relocateWhisper,
+  planRelocate as planRelocateWhisper,
 } from "../lib/whisper/whispercpp.ts";
 import { whisperModelCatalog } from "../lib/webSources/whisperModels.ts";
 import {
@@ -44,10 +46,14 @@ import {
   listModels as listLlamaModels,
   isManagedModel as isManagedLlamaModel,
   removeModel as removeLlamaModel,
+  relocate as relocateLlama,
+  planRelocate as planRelocateLlama,
 } from "../lib/llama/llamacpp.ts";
 import { accelState } from "../lib/whisper/whisper.ts";
 import { llamaAccelState } from "../lib/llama/llama.ts";
-import { diarizerStatus, installDiarizer } from "../lib/diarize/sherpa.ts";
+import { diarizerStatus, installDiarizer, relocate as relocateDiarizer, planRelocate as planRelocateDiarizer } from "../lib/diarize/sherpa.ts";
+import { DEFAULT_INSTALL_MODE, LOCAL_INSTALL_WARNING, rebasePathFromAny, canonicalPath, formatSize } from "../lib/engineInstall.ts";
+import type { RelocationReport, RelocationPlan } from "../lib/engineInstall.ts";
 import { loadConfig, saveConfig } from "../lib/config.ts";
 import { protocolStatus, registerProtocol } from "../lib/protocol.ts";
 import { prompt, CANCELLED, Separator } from "./prompt.ts";
@@ -61,6 +67,25 @@ import type { LlamaModelSource } from "../lib/llama/llamacpp.ts";
 
 /** The two things vno can't transcribe without, in install order. */
 const REQUIRED: DependencyName[] = ["ffmpeg", "whisper"];
+
+/**
+ * What `vno setup --local`/`--global` forced for this run, if anything. Kept
+ * at module level so the optional installs further down (llama.cpp models,
+ * sherpa-onnx) follow the flag without threading it through every helper.
+ */
+let forcedMode: InstallMode | null = null;
+let localWarningShown = false;
+
+/**
+ * Local installs are opt-in and meant for vno development: under a
+ * `bun install -g` the folder sits inside the package manager's own tree.
+ * Said once per run, right before the first thing lands there.
+ */
+function warnIfLocal(mode: InstallMode): void {
+  if (mode !== "local" || localWarningShown) return;
+  localWarningShown = true;
+  console.log(chalk.yellow(`\n${LOCAL_INSTALL_WARNING}`));
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -81,8 +106,8 @@ export interface EnsureOptions {
  * `reason` is what the check is for ("transcribe"), used in the explanation.
  * `mode` picks where a fresh whisper.cpp install lands - see
  * `lib/whisper/whispercpp.ts:resolveInstallRoot`. Left `null` (the default), the user
- * is asked - local, global, or "I already have it" - rather than silently
- * assuming local; only `vno setup --local`/`--global` forces one without asking.
+ * is asked - install it (globally), or "I already have it". A local install
+ * is never offered here: only `vno setup --local` gets one.
  */
 export async function ensureDependencies(
   names: DependencyName[] = REQUIRED,
@@ -206,8 +231,8 @@ type WhisperChoice = InstallMode | "existing" | "skip";
  * rather than going through `buildInstallPlan`/`runPlan`.
  *
  * `mode` is `null` unless the caller forced one (`vno setup --local`/
- * `--global`) - left unset, the user picks: install locally, install
- * globally, or point at a whisper.cpp they already have.
+ * `--global`) - left unset, the user picks: install it globally, or point
+ * at a whisper.cpp they already have. Local is `--local` only.
  */
 async function installWhisper(mode: InstallMode | null): Promise<boolean> {
   if (!process.stdin.isTTY) {
@@ -222,11 +247,12 @@ async function installWhisper(mode: InstallMode | null): Promise<boolean> {
     return false;
   }
   if (choice === "existing") {
-    return registerExistingWhisper(mode || "local");
+    return registerExistingWhisper(mode || DEFAULT_INSTALL_MODE);
   }
 
   const resolvedMode: InstallMode = choice; // "local" | "global"
   const root = resolveInstallRoot(resolvedMode);
+  warnIfLocal(resolvedMode);
   console.log();
   console.log(chalk.bold(`Installing whisper.cpp (${resolvedMode}, into ${root})`));
   console.log(chalk.dim(`  ${platformInstallDescription()}`));
@@ -257,12 +283,11 @@ async function promptWhisperChoice(): Promise<WhisperChoice> {
       name: "choice",
       message: "whisper.cpp isn't installed. What would you like to do?",
       choices: [
-        { name: `Install it locally, beside this vno install (${resolveInstallRoot("local")})`, value: "local" },
-        { name: `Install it globally (${resolveInstallRoot("global")})`, value: "global" },
+        { name: `Install it (${resolveInstallRoot("global")})`, value: "global" },
         { name: "I already have it installed — let me give the path", value: "existing" },
         { name: "Skip for now", value: "skip" },
       ],
-      default: "local",
+      default: "global",
     },
   ]);
   return answer === CANCELLED ? "skip" : (answer.choice as WhisperChoice);
@@ -482,7 +507,7 @@ async function runLlamaModelStep(): Promise<void> {
 
   if (wanted.length === 0) {
     if (existing.length === 0) {
-      const root = resolveLlamaInstallRoot("local");
+      const root = resolveLlamaInstallRoot(forcedMode ?? DEFAULT_INSTALL_MODE);
       const { modelsDir } = llamaInstallPaths(root);
       await fs.ensureDir(modelsDir);
       console.log(chalk.green(`\nModels folder: ${modelsDir}`));
@@ -498,19 +523,10 @@ async function runLlamaModelStep(): Promise<void> {
     return;
   }
 
-  const modeAnswer = await prompt([
-    {
-      type: "list",
-      name: "mode",
-      message: "Where should the new model(s) be installed?",
-      choices: [
-        { name: `Locally, beside this vno install (${resolveLlamaInstallRoot("local")})`, value: "local" },
-        { name: `Globally (${resolveLlamaInstallRoot("global")})`, value: "global" },
-      ],
-      default: "local",
-    },
-  ]);
-  const mode: InstallMode = modeAnswer === CANCELLED ? "local" : (modeAnswer.mode as InstallMode);
+  // No "where?" question: models go to the global folder, or to the local
+  // one only when `vno setup --local` asked for it.
+  const mode: InstallMode = forcedMode ?? DEFAULT_INSTALL_MODE;
+  warnIfLocal(mode);
   const root = resolveLlamaInstallRoot(mode);
   const { modelsDir } = llamaInstallPaths(root);
   await fs.ensureDir(modelsDir);
@@ -550,8 +566,11 @@ async function ensureLlamaModel(name: string): Promise<void> {
   );
   if (entry) {
     console.log(chalk.dim(`\nDownloading "${entry.label}" (${entry.group})...`));
+    const mode: InstallMode = forcedMode ?? DEFAULT_INSTALL_MODE;
+    warnIfLocal(mode);
     try {
       const dest = await downloadLlamaModel(entry.alias, {
+        mode,
         onLog: (line) => console.log(chalk.dim(`  ${line}`)),
         onProgress: progressPrinter(),
         onChecksumMismatch: confirmChecksumMismatch,
@@ -829,11 +848,12 @@ export interface SetupOptions {
  * with the results printed either way, so "is my machine set up?" has an
  * answer that doesn't involve starting a transcription to find out.
  *
- * `mode` forces a local (beside this install of vno) or global
- * (`~/.whisper-cpp` / `%LOCALAPPDATA%\whisper-cpp`) whisper.cpp install
- * without asking (`vno setup --local`/`--global`). Left `null` (the
- * default), and whisper.cpp isn't installed yet, the user is asked - local,
- * global, or "I already have it, here's the path".
+ * `mode` forces a global (`~/.whisper-cpp` / `%LOCALAPPDATA%\whisper-cpp`)
+ * or local (beside this install of vno - development only) install without
+ * asking (`vno setup --global`/`--local`). Left `null` (the default), and
+ * whisper.cpp isn't installed yet, the user is asked - install it globally,
+ * or "I already have it, here's the path". Everything else this run installs
+ * follows the same mode.
  * `model`, given alone, fetches just that one model instead of the defaults.
  * `listModelsOnly` prints the model inventory without touching setup at all -
  * the first thing anyone debugging a model-not-found error will want.
@@ -850,6 +870,8 @@ export async function runSetup({
   removeModel: removeModelTarget = null,
 }: SetupOptions = {}): Promise<void> {
   console.log(chalk.bold(`vno setup — ${os.platform()} ${os.arch()}\n`));
+  forcedMode = mode;
+  localWarningShown = false;
 
   if (listModelsOnly) {
     await printModelInventory();
@@ -885,6 +907,14 @@ export async function runSetup({
     return;
   }
 
+  // An explicit --global/--local also means "keep everything there": move
+  // whatever the other root holds (after a confirmation) before anything new
+  // is installed, so the rest of this run sees one install, in the place that
+  // was asked for. Without a flag, a local install is pointed out with an
+  // offer to move it to the global folder.
+  if (mode) await relocateForFlag(mode, config);
+  else await offerMoveToGlobal(config);
+
   const statuses = await checkDependencies(REQUIRED);
   let ok = statuses.every((s) => s.found);
   if (!ok) {
@@ -906,7 +936,7 @@ export async function runSetup({
     // ended up in, which might not match. Ask the binary itself rather than
     // trust the flag.
     const binary = await resolveBinary({});
-    const activeMode = binary?.root ? modeForRoot(binary.root) : mode || "local";
+    const activeMode = binary?.root ? modeForRoot(binary.root) : mode || DEFAULT_INSTALL_MODE;
 
     await checkAccel(config, activeMode);
     await ensureModels(activeMode, model);
@@ -930,7 +960,7 @@ export async function runSetup({
   // plain run and installed without the question on `--speakers`. Lands in
   // the same root whisper.cpp did, so a "global" machine stays global.
   const whisperBinary = await resolveBinary({});
-  const speakerMode = mode || (whisperBinary?.root ? modeForRoot(whisperBinary.root) : "local");
+  const speakerMode = mode || (whisperBinary?.root ? modeForRoot(whisperBinary.root) : DEFAULT_INSTALL_MODE);
   await offerSpeakerSetup(speakerMode, speakers);
 }
 
@@ -968,6 +998,7 @@ async function offerSpeakerSetup(mode: InstallMode, force: boolean): Promise<voi
     if (answer === CANCELLED || !answer.choice) return;
   }
 
+  warnIfLocal(mode);
   console.log(chalk.dim("\nInstalling sherpa-onnx for speaker labels..."));
   try {
     const installed = await installDiarizer({
@@ -1068,6 +1099,138 @@ async function runLlamaSetup({
   // path - see SetupOptions's doc comments.
   if (llama) await runLlamaModelStep();
   if (summaryModel) await ensureLlamaModel(summaryModel);
+}
+
+/** The three engines a local/global move covers, in report order. */
+const RELOCATABLE = [
+  { label: "whisper.cpp", run: relocateWhisper, plan: planRelocateWhisper, llama: false },
+  { label: "llama.cpp", run: relocateLlama, plan: planRelocateLlama, llama: true },
+  { label: "sherpa-onnx (speaker labels)", run: relocateDiarizer, plan: planRelocateDiarizer, llama: false },
+];
+
+type PlannedMove = (typeof RELOCATABLE)[number] & { planned: RelocationPlan };
+
+/** Every engine with something in the folder that isn't `mode`'s, and what would move. */
+async function planMoves(mode: InstallMode): Promise<PlannedMove[]> {
+  const moves: PlannedMove[] = [];
+  for (const engine of RELOCATABLE) {
+    const planned = await engine.plan(mode).catch(() => null);
+    if (planned) moves.push({ ...engine, planned });
+  }
+  return moves;
+}
+
+function printPlannedMoves(moves: PlannedMove[]): void {
+  const width = Math.max(...moves.map((m) => m.label.length));
+  for (const { label, planned } of moves) {
+    console.log(`  ${chalk.dim("·")} ${label.padEnd(width)}  ${chalk.bold(formatSize(planned.totalBytes).padStart(7))}  ${chalk.dim(planned.from)}`);
+  }
+  const total = moves.reduce((sum, m) => sum + m.planned.totalBytes, 0);
+  if (moves.length > 1) console.log(`    ${" ".repeat(width)}  ${chalk.bold(formatSize(total).padStart(7))}  ${chalk.dim("in all")}`);
+}
+
+/** One yes/no question. A cancelled prompt counts as no. */
+async function confirmMove(message: string, yesLabel: string, noLabel: string, defaultYes: boolean): Promise<boolean> {
+  const answer = await prompt([
+    {
+      type: "list",
+      name: "choice",
+      message,
+      choices: [
+        { name: yesLabel, value: true },
+        { name: noLabel, value: false },
+      ],
+      default: defaultYes,
+    },
+  ]);
+  return answer !== CANCELLED && Boolean(answer.choice);
+}
+
+/**
+ * `vno setup --global` / `--local`: lists what the other folder holds and its
+ * size, asks once (defaulting to yes - the flag already asked for it; a pipe
+ * or CI run moves without asking), then moves it. Silent when there's
+ * nothing to move.
+ */
+async function relocateForFlag(mode: InstallMode, config: Config): Promise<void> {
+  const moves = await planMoves(mode);
+  if (moves.length === 0) return;
+  warnIfLocal(mode);
+  const other = mode === "global" ? "local" : "global";
+  console.log(chalk.bold(`\nThese are in the ${other} folder, and --${mode} moves them to the ${mode} one:`));
+  printPlannedMoves(moves);
+  if (moves.some((m) => path.parse(m.planned.from).root.toLowerCase() !== path.parse(m.planned.to).root.toLowerCase())) {
+    console.log(chalk.dim("  (to a different drive, so this is a full copy and can take a while)"));
+  }
+  if (process.stdin.isTTY && !(await confirmMove("Move them?", "Yes, move them", "No, leave them where they are", true))) {
+    console.log(chalk.dim(`Left where they are. Anything new this run installs still goes to the ${mode} folder.`));
+    return;
+  }
+  await runMoves(moves, mode, config);
+}
+
+/**
+ * Plain `vno setup`: local installs are for vno development only now, so
+ * anything found there is pointed out with an offer to move it to the global
+ * folder. Defaults to no, and never moves anything without a terminal to ask
+ * in - it prints the command instead.
+ */
+async function offerMoveToGlobal(config: Config): Promise<void> {
+  const moves = await planMoves("global");
+  if (moves.length === 0) return;
+  const names = moves.map((m) => m.label.replace(/ \(.*\)$/, ""));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+  const it = names.length > 1 ? "them" : "it";
+  console.log(
+    chalk.yellow(
+      `\n${list} ${names.length > 1 ? "are" : "is"} installed locally, beside this copy of vno. ` +
+        `That's meant for vno development: under a \`bun install -g\`, an update can remove ${it}.`
+    )
+  );
+  printPlannedMoves(moves);
+  if (!process.stdin.isTTY) {
+    console.log(chalk.dim(`Run \`vno setup --global\` to move ${it} to your home directory.`));
+    return;
+  }
+  const to = path.dirname(moves[0].planned.to);
+  if (!(await confirmMove(`Move ${it} to ${to}?`, `Yes, move ${it}`, `No, leave ${it}`, false))) {
+    console.log(chalk.dim(`Left where ${names.length > 1 ? "they are" : "it is"}. \`vno setup --global\` moves ${it} any time.`));
+    return;
+  }
+  await runMoves(moves, "global", config);
+}
+
+/**
+ * Does the moves and reports each: what moved, duplicates dropped, anything
+ * left behind and why. Points `config.llamaCliPath` at the new place when it
+ * pointed into the llama.cpp folder that moved - the one path outside a
+ * vno-install.json that vno records.
+ */
+async function runMoves(moves: PlannedMove[], mode: InstallMode, config: Config): Promise<void> {
+  for (const { label, run, llama } of moves) {
+    // Expanded before the move, while the file it names still exists.
+    const llamaCliPath = llama && config.llamaCliPath ? await canonicalPath(config.llamaCliPath) : null;
+    let report: RelocationReport | null;
+    try {
+      report = await run(mode, { onLog: (line) => console.log(chalk.dim(`  ${line}`)) });
+    } catch (err) {
+      console.log(chalk.red(`\nCouldn't move ${label} to the ${mode} folder: ${errorMessage(err)}`));
+      continue;
+    }
+    if (!report) continue;
+    console.log(chalk.green(`Moved ${label} to ${report.to}`) + chalk.dim(` (${formatSize(report.bytes)})`));
+    for (const dup of report.duplicatesRemoved) console.log(chalk.dim(`  ${dup}: already there, removed the extra copy`));
+    for (const { path: left, reason } of report.kept) console.log(chalk.yellow(`  left ${left} in ${report.from}: ${reason}`));
+
+    if (llamaCliPath) {
+      const moved = rebasePathFromAny(llamaCliPath, report.fromAliases, report.to);
+      if (moved && (await fs.pathExists(moved))) {
+        config.llamaCliPath = moved;
+        await saveConfig(config);
+        console.log(chalk.dim(`  llamaCliPath in ~/.vno/config.json now points at ${moved}`));
+      }
+    }
+  }
 }
 
 /** Which of the two known install roots a resolved path belongs to. */
@@ -1386,7 +1549,7 @@ async function runWhisperModelStep(mode: InstallMode): Promise<void> {
 async function printModelInventory(): Promise<void> {
   const entries = await listModels();
   if (entries.length === 0) {
-    console.log(chalk.dim("No models found. Run `vno setup` to download the defaults, or `vno setup --model <name>` for one specifically."));
+    console.log(chalk.dim("No models found. Run `vno setup` to download the defaults, or `vno setup --whisper-model <name>` for one specifically."));
   } else {
     for (const entry of entries) {
       const size = entry.size ? `${(entry.size / 1e6).toFixed(0)} MB` : "?";

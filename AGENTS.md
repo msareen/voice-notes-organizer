@@ -129,8 +129,9 @@ if there's an NVIDIA GPU, a BLAS-accelerated CPU build otherwise (no Vulkan
 asset exists, so non-NVIDIA GPUs get no acceleration); on Linux, a prebuilt
 CPU tarball, or a `cmake` source build if there's an NVIDIA GPU (no prebuilt
 Linux CUDA asset). If whisper.cpp isn't installed and neither `--local` nor
-`--global` was passed, asks where: local, global, or a path to one already
-installed (`registerExternalBinary`, never copied into place). Nothing
+`--global` was passed, asks: install it (global, the default), or a path to one already
+installed. Local is never offered: it's `--local` only, for vno development,
+and prints `LOCAL_INSTALL_WARNING` (`lib/engineInstall.ts`) before anything lands there (`registerExternalBinary`, never copied into place). Nothing
 installs without a confirmation. Also fetches the default model set (`small`
 + `large-v3-turbo`) into `whisper-cpp/models/`, reports (with an offer to
 delete) leftover `~/.cache/whisper/*.pt` files from a prior Python whisper
@@ -141,8 +142,8 @@ browser can launch `vno v` the way a Teams/Zoom link launches its own app.
 | Flag | Effect |
 | --- | --- |
 | `--check` | Report only; installs and downloads nothing |
-| `--local` / `--global` | Install whisper.cpp beside this vno install or under the user's home directory, without asking |
-| `--model <name>` | Fetch just this model instead of the defaults |
+| `--global` / `--local` | Install under the user's home directory (the default, `DEFAULT_INSTALL_MODE`) or beside this vno install (development only, with a warning), without asking. Applies to everything the run installs: whisper.cpp, its models, llama.cpp models, sherpa-onnx. Also **moves** whatever the other root holds into this one first (`engineInstall.ts:relocateInstall`), rewriting every recorded path in `vno-install.json` and `config.llamaCliPath`. It lists sizes and confirms first (default yes; no prompt in a pipe). A plain `vno setup` that finds a local install offers to move it to global (default no; only a hint in a pipe) |
+| `--whisper-model <name>` | Fetch just this whisper model instead of the defaults (`--model` is a hidden deprecated alias) |
 | `--list-models` | Print the model inventory and exit |
 | `--remove-model [name]` | Delete installed models to reclaim space — bare opens a picker, a name targets one. Confirmed, defaults to no, and only touches models under an install root's `models/` |
 

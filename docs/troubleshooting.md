@@ -46,7 +46,7 @@ cleanly rather than patching the folder by hand.
 ## A model isn't found
 
 ```
-The "small" model isn't installed. Run `vno setup --model small` to download it.
+The "small" model isn't installed. Run `vno setup --whisper-model small` to download it.
 ```
 
 Models live in `whisper-cpp/models/` as `ggml-<name>.bin` files. Run

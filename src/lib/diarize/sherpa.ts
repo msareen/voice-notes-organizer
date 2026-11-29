@@ -14,7 +14,11 @@ import {
   readManifest,
   writeManifest,
   ensureGitignoreEntry,
+  DEFAULT_INSTALL_MODE,
+  relocateInstall,
+  planRelocation,
 } from "../engineInstall.ts";
+import type { RelocationReport, RelocationPlan } from "../engineInstall.ts";
 import type { EngineRoot, InstallMode, DownloadProgressCallback } from "../engineInstall.ts";
 import { sherpaAsset, sherpaAssetUrl, SHERPA_VERSION, SEGMENTATION_MODEL, EMBEDDING_MODEL } from "../webSources/sherpaModels.ts";
 import { killOnAbort, lastLines, MAX_KEPT_OUTPUT } from "../whisper/process.ts";
@@ -50,7 +54,17 @@ const BINARY_NAME = isWindows ? "sherpa-onnx-offline-speaker-diarization.exe" : 
 
 export type { InstallMode };
 
-export function resolveInstallRoot(mode: InstallMode = "local"): string {
+/** Moves this engine's install from the other root into `to`'s - see engineInstall.ts:relocateInstall. */
+export function relocate(to: InstallMode, opts: { onLog?: (line: string) => void } = {}): Promise<RelocationReport | null> {
+  return relocateInstall(ENGINE, to, opts);
+}
+
+/** What `relocate(to)` would move, without moving anything. */
+export function planRelocate(to: InstallMode): Promise<RelocationPlan | null> {
+  return planRelocation(ENGINE, to);
+}
+
+export function resolveInstallRoot(mode: InstallMode = DEFAULT_INSTALL_MODE): string {
   return resolveEngineInstallRoot(ENGINE, mode);
 }
 
@@ -131,7 +145,7 @@ export interface InstallDiarizerOptions {
  * install root, skipping whatever's already there. Every download is checked
  * against its pinned SHA-256 before anything is extracted or kept.
  */
-export async function installDiarizer({ mode = "local", onLog = () => {}, onProgress = null }: InstallDiarizerOptions = {}): Promise<Diarizer> {
+export async function installDiarizer({ mode = DEFAULT_INSTALL_MODE, onLog = () => {}, onProgress = null }: InstallDiarizerOptions = {}): Promise<Diarizer> {
   const asset = sherpaAsset();
   if (!asset) throw new Error(`sherpa-onnx has no prebuilt binary for ${process.platform}-${process.arch}.`);
 

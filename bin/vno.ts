@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import chalk from "chalk";
 import { runImport } from "../src/cli/import.ts";
 import { runTranscribe } from "../src/cli/transcribe.ts";
@@ -373,9 +373,12 @@ program
     "Check that ffmpeg and whisper.cpp are installed and offer to install what's missing (alias: doctor)"
   )
   .option("--check", "only report what's installed; never offer to install anything")
-  .option("--local", "install whisper.cpp beside this vno install, without asking")
-  .option("--global", "install whisper.cpp under the user's home directory, without asking")
-  .option("--model <name>", "fetch just this model instead of the defaults")
+  .option("--global", "install under the user's home directory (the default), and move a local install there")
+  .option("--local", "install beside this copy of vno, and move a global install there - for vno development only")
+  .option("--whisper-model <name>", "fetch just this whisper (transcription) model instead of the default set")
+  // The old spelling, kept working for scripts; hidden because "model" alone
+  // no longer says which of the three kinds (whisper, summary, speaker) it means.
+  .addOption(new Option("--model <name>", "deprecated: use --whisper-model").hideHelp())
   .option("--whisper", "pick which whisper.cpp models to install from a checklist (tiny, base, small, medium, large-v3, turbo)")
   .option("--list-models", "print the model inventory and exit; installs nothing")
   .option("--remove-model [name]", "delete installed models to reclaim disk space; bare, opens a picker")
@@ -387,8 +390,9 @@ program
     examples([
       ["vno setup", "check, and offer to install anything missing"],
       ["vno setup --check", "report only - installs and downloads nothing"],
-      ["vno setup --global", "put whisper.cpp under your home dir, not beside vno"],
-      ["vno setup --model small", "fetch one model instead of the default set"],
+      ["vno setup --global", "move a local install (binaries + models) to your home dir"],
+      ["vno setup --local", "install beside this vno checkout (development only)"],
+      ["vno setup --whisper-model small", "fetch one whisper model instead of the default set"],
       ["vno setup --whisper", "pick any number of whisper models to install from a checklist"],
       ["vno setup --list-models", "show which models are already on disk"],
       ["vno setup --remove-model", "pick installed models to delete and reclaim the space"],
@@ -401,15 +405,20 @@ program
           "before transcribe, cleanup's duration scan and an auto-translating import, so\n" +
           "a missing tool surfaces as an offer rather than a failure part-way through.\n" +
           "Re-run it after adding a GPU or changing drivers to pick up a better backend.\n\n" +
+          "Everything installs under your home directory (%LOCALAPPDATA% on Windows), so\n" +
+          "updating vno never removes it. --local is only for working on vno itself.\n\n" +
           "llama.cpp (transcript summarization) is entirely optional and never installed\n" +
           "by plain `vno setup` - only `vno setup --llama` touches it.\n"
       )
   )
   .action(async (opts) => {
+    if (opts.model && !opts.whisperModel) {
+      console.log(chalk.yellow("`--model` is now `--whisper-model` - the old name still works for now."));
+    }
     await runSetup({
       check: Boolean(opts.check),
       mode: opts.global ? "global" : opts.local ? "local" : null,
-      model: opts.model || null,
+      model: opts.whisperModel || opts.model || null,
       whisper: Boolean(opts.whisper),
       listModelsOnly: Boolean(opts.listModels),
       llama: Boolean(opts.llama),

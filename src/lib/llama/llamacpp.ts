@@ -14,7 +14,11 @@ import {
   bothInstallRoots as bothEngineInstallRoots,
   isManagedModel as isEngineManagedModel,
   removeEngineModel,
+  DEFAULT_INSTALL_MODE,
+  relocateInstall,
+  planRelocation,
 } from "../engineInstall.ts";
+import type { RelocationReport, RelocationPlan } from "../engineInstall.ts";
 import type {
   InstallMode,
   EngineRoot,
@@ -51,11 +55,21 @@ const ENGINE: EngineRoot = {
 export type { InstallMode };
 
 /** Where the local/global models folder lives for the given mode. */
-export function resolveInstallRoot(mode: InstallMode = "local"): string {
+export function resolveInstallRoot(mode: InstallMode = DEFAULT_INSTALL_MODE): string {
   return resolveEngineInstallRoot(ENGINE, mode);
 }
 
 export { installPaths };
+
+/** Moves this engine's install from the other root into `to`'s - see engineInstall.ts:relocateInstall. */
+export function relocate(to: InstallMode, opts: { onLog?: (line: string) => void } = {}): Promise<RelocationReport | null> {
+  return relocateInstall(ENGINE, to, opts);
+}
+
+/** What `relocate(to)` would move, without moving anything. */
+export function planRelocate(to: InstallMode): Promise<RelocationPlan | null> {
+  return planRelocation(ENGINE, to);
+}
 
 /** Both models-folder roots, local first. */
 export function bothInstallRoots(): string[] {
@@ -64,7 +78,7 @@ export function bothInstallRoots(): string[] {
 
 /**
  * The models/ folder to show the user - whichever install root already has
- * one on disk (local first), or the local root's folder (created if
+ * one on disk (local first), or the default (global) root's folder (created if
  * missing) when neither does yet, so "Show models folder" always opens
  * somewhere real rather than erroring on a fresh install.
  */
@@ -73,7 +87,7 @@ export async function resolveModelsDir(): Promise<string> {
     const { modelsDir } = installPaths(root);
     if (await fs.pathExists(modelsDir)) return modelsDir;
   }
-  const { modelsDir } = installPaths(resolveInstallRoot("local"));
+  const { modelsDir } = installPaths(resolveInstallRoot(DEFAULT_INSTALL_MODE));
   await fs.ensureDir(modelsDir);
   return modelsDir;
 }
@@ -105,7 +119,7 @@ interface DownloadLlamaModelOptions {
  */
 export async function downloadModel(
   alias: string,
-  { mode = "local", onProgress = null, onLog = () => {}, onChecksumMismatch }: DownloadLlamaModelOptions = {}
+  { mode = DEFAULT_INSTALL_MODE, onProgress = null, onLog = () => {}, onChecksumMismatch }: DownloadLlamaModelOptions = {}
 ): Promise<string> {
   const entry = llamaModelCatalog().find((m) => m.alias === alias);
   if (!entry) throw new Error(`"${alias}" isn't one of vno's curated summarization models.`);

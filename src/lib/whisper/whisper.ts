@@ -204,7 +204,7 @@ export async function transcribeFile(
   }
   const modelPath = await resolveModel(model);
   if (!modelPath) {
-    throw new Error(`The "${model}" model isn't installed. Run \`vno setup --model ${model}\` to download it.`);
+    throw new Error(`The "${model}" model isn't installed. Run \`vno setup --whisper-model ${model}\` to download it.`);
   }
   const ffmpeg = await which("ffmpeg");
   if (!ffmpeg) {
@@ -855,7 +855,7 @@ async function climbLadder(
       if (!resolved) {
         announce(
           `Skipping the "${rung.name}" retry - it needs the ${rung.model} model. ` +
-            `Run \`vno setup --model ${rung.model}\` to make it available.`,
+            `Run \`vno setup --whisper-model ${rung.model}\` to make it available.`,
           onOutput
         );
         continue;
@@ -951,7 +951,7 @@ async function guideLanguage({
 
   const modelPath = await resolveModel(model);
   if (!modelPath) {
-    announce(`Language detection needs the "${model}" model - run \`vno setup --model ${model}\`. Detecting as usual instead.`, onOutput);
+    announce(`Language detection needs the "${model}" model - run \`vno setup --whisper-model ${model}\`. Detecting as usual instead.`, onOutput);
     return "auto";
   }
 

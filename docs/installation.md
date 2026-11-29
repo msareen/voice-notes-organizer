@@ -91,6 +91,78 @@ Without it, transcription works exactly the same, just without `Speaker N`
 labels. To remove it, delete the `sherpa-onnx` folder. See [Speaker
 labels](transcription.md#speaker-labels).
 
+### What gets downloaded
+
+vno runs sherpa-onnx as a separate program, the same way it runs whisper.cpp:
+there's no npm package or native addon. Setup downloads three things, all
+from the [k2-fsa/sherpa-onnx GitHub
+releases](https://github.com/k2-fsa/sherpa-onnx/releases). Each one is fixed
+to an exact version and SHA-256 in `src/lib/webSources/sherpaModels.ts`:
+
+| Piece | What it does | Source |
+| --- | --- | --- |
+| sherpa-onnx `v2.0.3` CPU build, without TTS | The `sherpa-onnx-offline-speaker-diarization` program, with ONNX Runtime included as a shared library | `releases/download/v2.0.3/sherpa-onnx-v2.0.3-<platform>-….tar.bz2` |
+| pyannote segmentation 3.0 (`model.int8.onnx`) | Finds *where* someone is speaking | `releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2` |
+| NVIDIA NeMo TitaNet small (`nemo_en_titanet_small.onnx`, ~40MB) | Works out *who* each stretch of speech is, from a voiceprint | `releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx` |
+
+The archive for each platform:
+
+| Platform | Archive |
+| --- | --- |
+| Windows x64 / arm64 | `…-win-x64-shared-MT-Release-no-tts` / `…-win-arm64-shared-MT-Release-no-tts` |
+| macOS (Intel and Apple Silicon) | `…-osx-universal2-shared-no-tts` |
+| Linux x64 | `…-linux-x64-shared-no-tts` |
+| Linux arm64 | `…-linux-aarch64-shared-cpu` |
+
+On Windows it's the `MT` build (static C runtime), so it doesn't need the
+Visual C++ redistributable. The pyannote archive holds both a full and an int8
+model. vno keeps only the int8 one, plus its `LICENSE`. "recongition" is
+misspelled that way in the upstream release tag.
+
+Nothing is fetched while transcribing. Once setup has finished, speaker
+labelling runs fully offline. Downloads go to a temporary `vno-sherpa-*`
+folder and are deleted afterwards. If a checksum doesn't match, the file is
+thrown away and nothing is installed.
+
+### Where it's stored
+
+sherpa-onnx goes in the same place as whisper.cpp:
+
+| Mode | Folder |
+| --- | --- |
+| Global *(default)* | `~/.sherpa-onnx` (`%LOCALAPPDATA%\sherpa-onnx` on Windows) |
+| Local *(`vno setup --local`, development only)* | `sherpa-onnx/` beside this copy of vno. In a repo checkout that's the repo root, where the folder is gitignored |
+
+Local is never offered as a choice, and setup prints a warning when
+`--local` is used. A plain `vno setup` that finds a local install offers to
+move it to the global folder (default *no*). `vno setup --global` moves it
+after one confirmation, and `--local` moves it back. Each command rewrites every recorded
+path as it goes. See [Moving between local and
+global](cli-reference.md#moving-between-local-and-global). Under a `bun install -g`, "beside vno" means inside the
+package manager's own folder, which an update can replace.
+
+Inside that folder:
+
+```
+sherpa-onnx/
+  vno-install.json                         # version, platform and the exact paths below
+  bin/
+    sherpa-onnx-v2.0.3-<platform>-…/       # the release archive, unpacked as published
+      bin/sherpa-onnx-offline-speaker-diarization(.exe)
+      bin/onnxruntime.dll …                # (.so / .dylib under lib/ elsewhere)
+  models/
+    pyannote-segmentation-3-0/
+      model.int8.onnx
+      LICENSE
+    nemo_en_titanet_small.onnx
+```
+
+The archive is unpacked whole, so `bin/` also holds sherpa-onnx's other tools
+(`sherpa-onnx-vad`, `sherpa-onnx-offline`, …). vno only runs the diarization
+one, at the path recorded in `vno-install.json`. vno looks in the local folder
+first, then the global one, and looks for each of the three pieces
+separately. So a global binary with local models still works.
+
 ## Installing the dependencies yourself
 
 Prefer to skip `vno setup` and do it by hand:

@@ -38,7 +38,11 @@ import {
   registerExternalBinary as registerExternalEngineBinary,
   isManagedModel as isEngineManagedModel,
   removeEngineModel,
+  DEFAULT_INSTALL_MODE,
+  relocateInstall,
+  planRelocation,
 } from "../engineInstall.ts";
+import type { RelocationReport, RelocationPlan } from "../engineInstall.ts";
 import type {
   InstallMode,
   BinaryRecord,
@@ -83,11 +87,21 @@ const ENGINE: EngineRoot = { folderName: "whisper-cpp", manifestDescription: MAN
 export type { InstallMode, BinaryRecord, AccelRecord, InstallManifest, InstallLayout };
 
 /** Where whisper-cpp/ lives for the given mode. */
-export function resolveInstallRoot(mode: InstallMode = "local"): string {
+export function resolveInstallRoot(mode: InstallMode = DEFAULT_INSTALL_MODE): string {
   return resolveEngineInstallRoot(ENGINE, mode);
 }
 
 export { installPaths };
+
+/** Moves this engine's install from the other root into `to`'s - see engineInstall.ts:relocateInstall. */
+export function relocate(to: InstallMode, opts: { onLog?: (line: string) => void } = {}): Promise<RelocationReport | null> {
+  return relocateInstall(ENGINE, to, opts);
+}
+
+/** What `relocate(to)` would move, without moving anything. */
+export function planRelocate(to: InstallMode): Promise<RelocationPlan | null> {
+  return planRelocation(ENGINE, to);
+}
 
 /** Reads vno-install.json for a root, or null if it's not there or unreadable. */
 export async function readManifest(root: string): Promise<InstallManifest | null> {
@@ -106,7 +120,7 @@ export function bothInstallRoots(): string[] {
 
 /**
  * The models/ folder to show the user - whichever install root already has
- * one on disk (local first), or the local root's folder (created if
+ * one on disk (local first), or the default (global) root's folder (created if
  * missing) when neither does yet, so "Show models folder" always opens
  * somewhere real rather than erroring on a fresh install.
  */
@@ -115,7 +129,7 @@ export async function resolveModelsDir(): Promise<string> {
     const { modelsDir } = installPaths(root);
     if (await fs.pathExists(modelsDir)) return modelsDir;
   }
-  const { modelsDir } = installPaths(resolveInstallRoot("local"));
+  const { modelsDir } = installPaths(resolveInstallRoot(DEFAULT_INSTALL_MODE));
   await fs.ensureDir(modelsDir);
   return modelsDir;
 }
@@ -158,7 +172,7 @@ export interface ResolvedBinary {
  * wrong root's `models/` to match. Ties (typically: neither has run yet)
  * fall back to `mode`'s root first.
  */
-export async function resolveBinary({ mode = "local" }: { mode?: InstallMode } = {}): Promise<ResolvedBinary | null> {
+export async function resolveBinary({ mode = DEFAULT_INSTALL_MODE }: { mode?: InstallMode } = {}): Promise<ResolvedBinary | null> {
   const localRoot = resolveInstallRoot("local");
   const globalRoot = resolveInstallRoot("global");
   const [localManifest, globalManifest] = await Promise.all([readManifest(localRoot), readManifest(globalRoot)]);
@@ -586,7 +600,7 @@ interface InstallWhisperOptions {
  * came from without re-deriving it.
  */
 export async function installWhisperCpp({
-  mode = "local",
+  mode = DEFAULT_INSTALL_MODE,
   onLog = () => {},
   onProgress = null,
   onStep = () => {},
@@ -780,7 +794,7 @@ interface DownloadModelOptions {
  */
 export async function downloadModel(
   name: string,
-  { mode = "local", onProgress = null, onLog = () => {}, onChecksumMismatch }: DownloadModelOptions = {}
+  { mode = DEFAULT_INSTALL_MODE, onProgress = null, onLog = () => {}, onChecksumMismatch }: DownloadModelOptions = {}
 ): Promise<string> {
   const { filename: stem, explicitPath } = normalizeModelName(name);
   if (explicitPath) {
@@ -1006,7 +1020,7 @@ export async function resolveVadModel(): Promise<string | null> {
  * VAD pre-filter and not the whole install.
  */
 export async function downloadVadModel({
-  mode = "local",
+  mode = DEFAULT_INSTALL_MODE,
   onProgress = null,
   onLog = () => {},
 }: {

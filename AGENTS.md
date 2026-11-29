@@ -170,9 +170,15 @@ deliberately off (see the comment there). `src/types.ts` holds the domain types
 every layer shares and deliberately imports nothing, so the browser project can
 pull from it.
 
-**There is no lint or test tooling.** No test runner, no test files, no linter
-config. Verify changes with `bun run typecheck` plus running the CLI or the UI
-by hand.
+**There is no lint or test tooling.** No test runner and no linter config.
+Verify changes with `bun run typecheck` plus running the CLI or the UI by hand.
+
+**Behaviour scenarios live in `tests/features/*.feature` (Gherkin).** They are
+checklists, not test code. Before calling a change done, open
+[tests/README.md](tests/README.md), find the feature files that cover the code
+you touched, and run every scenario in them by hand in a scratch folder.
+Report which ones you ran and any that failed. When you fix a bug or add a
+flag, add or update the scenario in the same change.
 
 **No build step for the UI either — the browser modules are transpiled per
 request.** `src/web/assets/app.css`, `app.ts` and every module under

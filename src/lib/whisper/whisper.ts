@@ -105,6 +105,8 @@ export interface TranscribeOptions {
   onChunk?: ((progress: ChunkProgress) => void) | null;
   /** Aborting this kills the in-flight ffmpeg/whisper.cpp child and rejects with TranscriptionCancelled. */
   signal?: AbortSignal | null;
+  /** Where to write the `.vtt`. Omitted = `<name>.vtt` beside the recording. */
+  outputPath?: string | null;
 }
 
 /** What a run did, for the caller's "Saved" line. */
@@ -191,12 +193,13 @@ export async function transcribeFile(
     diarize: diarizeSettings = null,
     onChunk = null,
     signal = null,
+    outputPath = null,
   }: TranscribeOptions = {}
 ): Promise<TranscribeResult> {
   const startedAt = Date.now();
   const outputDir = path.dirname(filePath);
   const baseName = path.basename(filePath, path.extname(filePath));
-  const transcript = path.join(outputDir, `${baseName}.vtt`);
+  const transcript = outputPath ?? path.join(outputDir, `${baseName}.vtt`);
 
   const binary = await resolveBinary({});
   if (!binary) {

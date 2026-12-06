@@ -56,18 +56,18 @@
     "prepublishOnly": "bun run typecheck && bun bin/vno.ts --version"
   },
   "dependencies": {
-    "chalk": "^5.3.0",
+    "chalk": "^5.6.2",
     "commander": "^12.1.0",
-    "fs-extra": "^11.2.0",
-    "inquirer": "^9.3.6",
-    "ora": "^8.1.0",
+    "fs-extra": "^11.4.1",
+    "inquirer": "^9.3.8",
+    "ora": "^8.2.0",
     "rxjs": "^7.8.2"
   },
   "license": "MIT",
   "devDependencies": {
-    "@types/bun": "^1.4.0",
+    "@types/bun": "^1.4.5",
     "@types/fs-extra": "^11.0.4",
-    "@types/inquirer": "^9",
+    "@types/inquirer": "^9.0.10",
     "typescript": "^7.0.2"
   }
 }
